@@ -71,3 +71,40 @@ fn racks_block_walking_but_not_sight() {
         glam::Vec3::new(b.x, 1.6, b.y)
     ));
 }
+
+#[test]
+fn every_shipped_sector_parses_and_has_no_soft_locks() {
+    for src in nullroute::level::SECTOR_SOURCES {
+        let def = LevelDef::parse(src).unwrap_or_else(|e| panic!("sector parses: {e}"));
+        let problems = def.validate_flow();
+        assert!(problems.is_empty(), "{}: {problems:?}", def.meta.name);
+    }
+}
+
+#[test]
+fn shipped_sectors_place_every_weapon_once_in_order() {
+    use nullroute::rules::combat::WeaponSlot;
+    // FRAG in sector 0, CHECKSUM in 1, QUARANTINE in 2: what `Run::fresh` assumes when
+    // a debug run starts mid-way.
+    let expect = [
+        (0, WeaponSlot::Frag),
+        (1, WeaponSlot::Checksum),
+        (2, WeaponSlot::Quarantine),
+    ];
+    for (i, slot) in expect {
+        let def = LevelDef::parse(nullroute::level::SECTOR_SOURCES[i]).expect("parses");
+        assert_eq!(
+            def.cells_of(MarkerKind::Weapon(slot)).len(),
+            1,
+            "{} should hold {slot:?}",
+            def.meta.name
+        );
+    }
+}
+
+#[test]
+fn boss_arena_has_a_boss_spawn_and_no_exit() {
+    let def = LevelDef::parse(nullroute::level::SECTOR_SOURCES[3]).expect("arena parses");
+    assert_eq!(def.cells_of(MarkerKind::BossSpawn).len(), 1);
+    assert!(def.cells_of(MarkerKind::Exit).is_empty());
+}

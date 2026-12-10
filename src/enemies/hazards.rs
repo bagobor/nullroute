@@ -145,6 +145,18 @@ pub(super) fn move_bolts(
             commands.entity(e).despawn();
             continue;
         }
+        // Safe rooms are firewalled: a bolt dies at their edge.
+        let next = from + step;
+        if grid.0.is_safe(Grid::cell_of(Vec2::new(next.x, next.z))) {
+            impacts.write(Impact {
+                point: next,
+                normal: -dir,
+                kind: ImpactKind::Enemy,
+                scale: 1.0,
+            });
+            commands.entity(e).despawn();
+            continue;
+        }
         if let Some(hit) = grid.raycast(from, dir, len) {
             impacts.write(Impact {
                 point: hit.point,

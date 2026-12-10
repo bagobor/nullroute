@@ -405,6 +405,7 @@ impl LevelDef {
                     Tile::Floor | Tile::Door | Tile::Gate | Tile::Locked(_) => 0.0,
                 };
                 g.set_base(cell, height);
+                g.set_safe(cell, self.flags(cell).safe);
             }
         }
         g

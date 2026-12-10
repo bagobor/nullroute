@@ -9,10 +9,12 @@ pub mod common;
 pub mod config;
 pub mod corruption;
 pub mod debug;
+pub mod encounters;
 pub mod enemies;
 pub mod hud;
 pub mod level;
 pub mod menus;
+pub mod pickups;
 pub mod player;
 pub mod rules;
 pub mod shaders;
@@ -56,6 +58,8 @@ impl PluginGroup for GamePlugins {
             .add(enemies::EnemiesPlugin)
             .add(breach::BreachPlugin)
             .add(corruption::CorruptionPlugin)
+            .add(pickups::PickupsPlugin)
+            .add(encounters::EncountersPlugin)
             .add(hud::HudPlugin)
             .add(menus::MenusPlugin)
             .add(audio::AudioFxPlugin)

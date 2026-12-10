@@ -100,6 +100,8 @@ pub fn spawn_props(
     let grate_glow = emissive(materials, accent, 0.5);
     let exit_glow = emissive(materials, LinearRgba::rgb(0.9, 0.95, 1.0), 4.0);
     let def = &current.def;
+    let firewall = emissive(materials, SAFE_LIGHT_RGB, 2.5);
+    spawn_safe_rooms(commands, meshes, &firewall, def);
     for m in &def.markers {
         let c = Grid::center(m.cell);
         let pos = Vec3::new(c.x, 0.0, c.y);
@@ -146,7 +148,9 @@ pub fn spawn_props(
                         }
                     });
             }
-            MarkerKind::Terminal => {
+            // Log fragments live on real terminals: reading means walking up to one,
+            // and trojans wear the same shape.
+            MarkerKind::Terminal | MarkerKind::Log(_) => {
                 spawn_terminal(commands, meshes, &body, &screen, pos, def, m.cell);
             }
             MarkerKind::Exit => {
@@ -163,6 +167,78 @@ pub fn spawn_props(
                 ));
             }
             _ => {}
+        }
+    }
+}
+
+/// Pale light that marks a safe room from its doorway (lm, m).
+const SAFE_LIGHT_LM: f32 = 12000.0;
+const SAFE_LIGHT_RANGE: f32 = 9.0;
+const SAFE_LIGHT_RGB: LinearRgba = LinearRgba::rgb(0.75, 0.95, 1.0);
+
+/// Width of the glowing threshold line at a safe room's entrances (m).
+const FIREWALL_WIDTH: f32 = 0.12;
+
+/// One soft light at the centre of each safe room (4-connected group of safe cells), and
+/// a glowing "firewall" line on the floor across each door into it.
+fn spawn_safe_rooms(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    line: &Handle<StandardMaterial>,
+    def: &crate::rules::level_data::LevelDef,
+) {
+    let line_x = meshes.add(Cuboid::new(CELL, 0.02, FIREWALL_WIDTH));
+    let line_z = meshes.add(Cuboid::new(FIREWALL_WIDTH, 0.02, CELL));
+    use std::collections::{HashSet, VecDeque};
+    let mut seen = HashSet::new();
+    for r in 0..def.h {
+        for c in 0..def.w {
+            let start = IVec2::new(c, r);
+            if !def.flags(start).safe || !seen.insert(start) {
+                continue;
+            }
+            let mut sum = Vec2::ZERO;
+            let mut n = 0.0;
+            let mut q = VecDeque::from([start]);
+            while let Some(cell) = q.pop_front() {
+                sum += Grid::center(cell);
+                n += 1.0;
+                for d in [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y] {
+                    let next = cell + d;
+                    if def.flags(next).safe {
+                        if seen.insert(next) {
+                            q.push_back(next);
+                        }
+                    } else if matches!(def.tile(next), Tile::Door | Tile::Gate | Tile::Locked(_)) {
+                        // An entrance (safe rooms are entered through doors): draw the line
+                        // on the shared edge.
+                        let edge = Grid::center(cell) + d.as_vec2() * CELL * 0.5;
+                        let mesh = if d.x == 0 { &line_x } else { &line_z };
+                        commands.spawn((
+                            Mesh3d(mesh.clone()),
+                            MeshMaterial3d(line.clone()),
+                            Transform::from_xyz(edge.x, 0.012, edge.y),
+                            bevy::light::NotShadowCaster,
+                            SectorScoped,
+                            DespawnOnExit(InRun),
+                        ));
+                    }
+                }
+            }
+            let at = sum / n;
+            commands.spawn((
+                PointLight {
+                    color: SAFE_LIGHT_RGB.into(),
+                    intensity: SAFE_LIGHT_LM,
+                    range: SAFE_LIGHT_RANGE,
+                    radius: 0.5,
+                    shadow_maps_enabled: false,
+                    ..default()
+                },
+                Transform::from_xyz(at.x, def.meta.ceiling - 0.4, at.y),
+                SectorScoped,
+                DespawnOnExit(InRun),
+            ));
         }
     }
 }

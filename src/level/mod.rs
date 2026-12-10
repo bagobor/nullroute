@@ -10,6 +10,7 @@ use crate::common::{LevelGrid, PlaySfx, SectorScoped, Sfx, SpawnEnemy, SpawnOrig
 use crate::config::Tune;
 use crate::rules::grid::{CELL, FULL, Grid};
 use crate::rules::level_data::{LevelDef, MarkerKind, Tile};
+use crate::rules::pickups::PickupKind;
 use crate::rules::progress::{self, Checkpoint};
 use crate::state::{AppState, InRun, SimSet};
 use bevy::prelude::*;
@@ -17,7 +18,12 @@ use geometry::Surface;
 use surface::{SurfaceMaterial, SurfaceMaterials};
 
 /// The sector files, compiled into the binary.
-pub const SECTOR_SOURCES: [&str; 1] = [include_str!("../../assets/levels/greybox.ron")];
+pub const SECTOR_SOURCES: [&str; progress::SECTOR_COUNT] = [
+    include_str!("../../assets/levels/mail.ron"),
+    include_str!("../../assets/levels/database.ron"),
+    include_str!("../../assets/levels/auth.ron"),
+    include_str!("../../assets/levels/arena.ron"),
+];
 
 /// All parsed sectors.
 #[derive(Resource, Debug, Clone)]
@@ -55,6 +61,8 @@ pub struct Run {
     pub elapsed: f32,
     /// Deaths so far.
     pub deaths: u32,
+    /// Log fragments read this run: (sector, index).
+    pub logs_read: Vec<(usize, usize)>,
 }
 
 impl Run {
@@ -74,6 +82,7 @@ impl Run {
             boss_defeated: false,
             elapsed: 0.0,
             deaths: 0,
+            logs_read: Vec::new(),
         }
     }
 
@@ -126,6 +135,34 @@ pub struct SpawnBreach {
     pub pos: Vec3,
     /// Compile time and elites.
     pub def: crate::rules::level_data::BreachDef,
+}
+
+/// A pickup for the pickups plugin to instantiate.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct SpawnPickup {
+    /// What it is.
+    pub kind: crate::rules::pickups::PickupKind,
+    /// Floor position.
+    pub pos: Vec3,
+}
+
+/// A readable log terminal (the props build its look; this is its text slot).
+#[derive(Message, Debug, Clone, Copy)]
+pub struct SpawnLog {
+    /// Index in the sector's `logs`.
+    pub index: usize,
+    /// Floor position.
+    pub pos: Vec3,
+}
+
+/// Everything a sector build announces to other plugins.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct SectorOut<'w> {
+    enemies: MessageWriter<'w, SpawnEnemy>,
+    breaches: MessageWriter<'w, SpawnBreach>,
+    pickups: MessageWriter<'w, SpawnPickup>,
+    logs: MessageWriter<'w, SpawnLog>,
+    enter: MessageWriter<'w, EnterSector>,
 }
 
 /// Door behaviour.
@@ -186,9 +223,7 @@ fn build_sector(
     std_materials: &mut Assets<StandardMaterial>,
     run: &mut Run,
     tune: &Tune,
-    enemies: &mut MessageWriter<SpawnEnemy>,
-    breaches: &mut MessageWriter<SpawnBreach>,
-    enter: &mut MessageWriter<EnterSector>,
+    out: &mut SectorOut,
 ) {
     let index = index.min(sectors.0.len() - 1);
     let def = sectors.0[index].clone();
@@ -281,7 +316,7 @@ fn build_sector(
         let pos = Vec3::new(p2.x, 0.0, p2.y);
         match m.kind {
             MarkerKind::Enemy(kind, as_terminal) => {
-                enemies.write(SpawnEnemy {
+                out.enemies.write(SpawnEnemy {
                     kind,
                     pos,
                     as_terminal,
@@ -289,7 +324,7 @@ fn build_sector(
                 });
             }
             MarkerKind::Breach(i) => {
-                breaches.write(SpawnBreach {
+                out.breaches.write(SpawnBreach {
                     index: i,
                     pos,
                     def: current.def.meta.breaches[i].clone(),
@@ -297,6 +332,33 @@ fn build_sector(
             }
             MarkerKind::Exit => {
                 commands.spawn((ExitCell(m.cell), SectorScoped, DespawnOnExit(InRun)));
+            }
+            MarkerKind::RepairCache => {
+                out.pickups.write(SpawnPickup {
+                    kind: PickupKind::Repair,
+                    pos,
+                });
+            }
+            MarkerKind::CyclesCache => {
+                out.pickups.write(SpawnPickup {
+                    kind: PickupKind::Cycles,
+                    pos,
+                });
+            }
+            MarkerKind::Weapon(slot) => {
+                out.pickups.write(SpawnPickup {
+                    kind: PickupKind::Weapon(slot),
+                    pos,
+                });
+            }
+            MarkerKind::Key(k) => {
+                out.pickups.write(SpawnPickup {
+                    kind: PickupKind::Key(k),
+                    pos,
+                });
+            }
+            MarkerKind::Log(index) => {
+                out.logs.write(SpawnLog { index, pos });
             }
             _ => {}
         }
@@ -311,7 +373,7 @@ fn build_sector(
     run.breaches_sealed = 0;
     run.checkpoint.sector = index;
     let sp = Grid::center(start);
-    enter.write(EnterSector {
+    out.enter.write(EnterSector {
         index,
         start: Vec3::new(sp.x, 0.0, sp.y),
         yaw,
@@ -355,9 +417,7 @@ fn start_run_sector(
     mut std_materials: ResMut<Assets<StandardMaterial>>,
     mut run: ResMut<Run>,
     tune: Res<Tune>,
-    mut enemies: MessageWriter<SpawnEnemy>,
-    mut breaches: MessageWriter<SpawnBreach>,
-    mut enter: MessageWriter<EnterSector>,
+    mut out: SectorOut,
 ) {
     let index = run.checkpoint.sector;
     build_sector(
@@ -370,9 +430,7 @@ fn start_run_sector(
         &mut std_materials,
         &mut run,
         &tune,
-        &mut enemies,
-        &mut breaches,
-        &mut enter,
+        &mut out,
     );
 }
 
@@ -389,9 +447,7 @@ fn change_sector(
     mut run: ResMut<Run>,
     vitals: Res<Vitals>,
     tune: Res<Tune>,
-    mut enemies: MessageWriter<SpawnEnemy>,
-    mut breaches: MessageWriter<SpawnBreach>,
-    mut enter: MessageWriter<EnterSector>,
+    mut out: SectorOut,
 ) {
     let Some(&RequestSector(next)) = requests.read().last() else {
         return;
@@ -415,15 +471,14 @@ fn change_sector(
         &mut std_materials,
         &mut run,
         &tune,
-        &mut enemies,
-        &mut breaches,
-        &mut enter,
+        &mut out,
     );
 }
 
 /// Opens doors near the player, closes them behind, and keeps the grid in sync.
 fn doors(
     time: Res<Time>,
+    tune: Res<Tune>,
     run: Res<Run>,
     view: Res<crate::common::PlayerView>,
     grid: Option<ResMut<LevelGrid>>,
@@ -436,11 +491,15 @@ fn doors(
     for mut door in &mut q {
         let c = Grid::center(door.cell);
         let dist = Vec2::new(view.pos.x, view.pos.z).distance(c);
-        let near = dist < 3.4;
+        let near = dist < tune.world.door_open_range;
         let want = (near && door.unlocked(&run)) || player_cell == door.cell;
         let before = door.open;
         let target = if want { 1.0 } else { 0.0 };
-        let speed = if want { 2.6 } else { 1.6 };
+        let speed = if want {
+            tune.world.door_open_speed
+        } else {
+            tune.world.door_close_speed
+        };
         door.open = if before < target {
             (before + speed * dt).min(target)
         } else {
@@ -514,6 +573,8 @@ impl Plugin for LevelPlugin {
             .add_message::<EnterSector>()
             .add_message::<RequestSector>()
             .add_message::<SpawnBreach>()
+            .add_message::<SpawnPickup>()
+            .add_message::<SpawnLog>()
             .add_plugins(surface::SurfacePlugin)
             .add_systems(OnEnter(InRun), start_run_sector)
             .add_systems(

@@ -39,6 +39,7 @@ pub struct Grid {
     pub ceiling: f32,
     base: Vec<f32>,
     overlay: Vec<f32>,
+    safe: Vec<bool>,
 }
 
 impl Grid {
@@ -51,6 +52,7 @@ impl Grid {
             ceiling,
             base: vec![0.0; n],
             overlay: vec![0.0; n],
+            safe: vec![false; n],
         }
     }
 
@@ -72,6 +74,18 @@ impl Grid {
         if let Some(i) = self.idx(c) {
             self.base[i] = height;
         }
+    }
+
+    /// Marks a cell as safe-room floor: enemies never step into it.
+    pub fn set_safe(&mut self, c: IVec2, safe: bool) {
+        if let Some(i) = self.idx(c) {
+            self.safe[i] = safe;
+        }
+    }
+
+    /// True if the cell is safe-room floor (false outside the grid).
+    pub fn is_safe(&self, c: IVec2) -> bool {
+        self.idx(c).is_some_and(|i| self.safe[i])
     }
 
     /// Sets the dynamic blocker height of a cell (doors, barriers). 0 clears it.

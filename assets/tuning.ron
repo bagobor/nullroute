@@ -155,6 +155,8 @@
         wave_size_start: 2,
         wave_size_end: 6,
         first_wave_delay: 2.5,
+        vent_reach: 20.0,
+        beep_interval: 1.0,
     ),
 
     corruption: (
@@ -179,6 +181,17 @@
         radius: 1.2,
         retry_min_integrity: 0.6,
         retry_min_cycles: 40.0,
+    ),
+
+    world: (
+        door_open_range: 3.4,
+        door_open_speed: 2.6,
+        door_close_speed: 1.6,
+        ambush_vents: 2,
+        ambush_min_dist: 5.0,
+        ambush_max_dist: 14.0,
+        safe_regen_rate: 4.0,
+        safe_regen_cap: 0.6,
     ),
 
     feel: (

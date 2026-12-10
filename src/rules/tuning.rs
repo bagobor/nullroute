@@ -29,6 +29,8 @@ pub struct Tuning {
     pub corruption: CorruptionTuning,
     /// Caches and pickups.
     pub pickups: PickupTuning,
+    /// Doors, ambushes and safe rooms.
+    pub world: WorldTuning,
     /// Camera shake, recoil and flash.
     pub feel: FeelTuning,
     /// Mix levels.
@@ -350,6 +352,10 @@ pub struct BreachTuning {
     pub wave_size_end: u32,
     /// Seconds of silence before the first wave.
     pub first_wave_delay: f32,
+    /// Compile waves also pour from vents within this distance of the breach (m).
+    pub vent_reach: f32,
+    /// Seconds between compile beeps while the player holds the area.
+    pub beep_interval: f32,
 }
 
 /// Sector corruption.
@@ -396,6 +402,27 @@ pub struct PickupTuning {
     pub retry_min_integrity: f32,
     /// Cycles restored on retry if below this value.
     pub retry_min_cycles: f32,
+}
+
+/// Doors, ambushes and safe rooms.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct WorldTuning {
+    /// A door opens when the player is this close (m).
+    pub door_open_range: f32,
+    /// Door opening speed (fraction per second).
+    pub door_open_speed: f32,
+    /// Door closing speed (fraction per second).
+    pub door_close_speed: f32,
+    /// Worms an ambush sends from each of its nearest vents, at most this many vents.
+    pub ambush_vents: usize,
+    /// Ambush extras appear at least this far behind the player (m).
+    pub ambush_min_dist: f32,
+    /// …and at most this far (m).
+    pub ambush_max_dist: f32,
+    /// Integrity repaired per second in a safe room.
+    pub safe_regen_rate: f32,
+    /// Safe rooms repair up to this fraction of max integrity.
+    pub safe_regen_cap: f32,
 }
 
 /// Feel parameters.

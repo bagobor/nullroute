@@ -498,6 +498,18 @@ fn think(
                 .unwrap_or_else(|| (pos - player).normalize_or(Vec2::X));
             next = grid.move_circle(next, dir * (min_d - off.length()), radius);
         }
+        // Safe rooms are isolated: enemies stop at the threshold (sliding along it).
+        if grid.is_safe(Grid::cell_of(next)) && !grid.is_safe(Grid::cell_of(pos)) {
+            let along_x = Vec2::new(next.x, pos.y);
+            let along_z = Vec2::new(pos.x, next.y);
+            next = if !grid.is_safe(Grid::cell_of(along_x)) {
+                along_x
+            } else if !grid.is_safe(Grid::cell_of(along_z)) {
+                along_z
+            } else {
+                pos
+            };
+        }
         sim.cur = Vec3::new(next.x, sim.cur.y, next.y);
     }
 }

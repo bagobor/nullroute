@@ -74,6 +74,16 @@ impl Arsenal {
         }
     }
 
+    /// Switches to `slot` (as if selected), unless it is already equipped.
+    pub fn request(&mut self, slot: WeaponSlot) {
+        if slot != self.current {
+            self.previous = self.current;
+            self.current = slot;
+            self.switching = SWITCH_TIME;
+            self.charge = None;
+        }
+    }
+
     /// Charge fraction 0..1 for the view model.
     pub fn charge_fraction(&self, tune: &Tune) -> f32 {
         self.charge

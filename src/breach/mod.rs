@@ -22,11 +22,6 @@ use crate::rules::spawn::{self, EnemyKind, ScheduleCursor, WaveSpawn};
 use crate::state::{InRun, SimSet};
 use bevy::prelude::*;
 
-/// Vents further than this from a compiling breach do not join its waves (m).
-const VENT_REACH: f32 = 20.0;
-/// Seconds between the compile's progress beeps.
-const BEEP_INTERVAL: f32 = 1.0;
-
 /// What a breach is doing.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BreachState {
@@ -227,7 +222,7 @@ fn breach_logic(
                         elapsed: 0.0,
                         schedule,
                         cursor: ScheduleCursor::default(),
-                        beep: BEEP_INTERVAL,
+                        beep: tune.breach.beep_interval,
                     };
                     sfx.write(PlaySfx::at(Sfx::PatchStart, pos));
                     trauma.write(Trauma(0.2));
@@ -246,7 +241,7 @@ fn breach_logic(
                 *elapsed += dt;
                 *beep -= dt;
                 if *beep <= 0.0 {
-                    *beep = BEEP_INTERVAL * if inside { 1.0 } else { 0.5 };
+                    *beep = tune.breach.beep_interval * if inside { 1.0 } else { 0.5 };
                     let pitch = 0.8 + *progress / compile_secs.max(0.01) * 0.6;
                     sfx.write(PlaySfx::at(Sfx::PatchBeep, pos).pitch(pitch));
                 }
@@ -256,7 +251,7 @@ fn breach_logic(
                         // elites always come through the breach itself.
                         let near_vents: Vec<&Vec3> = vents
                             .iter()
-                            .filter(|v| v.distance(pos) < VENT_REACH)
+                            .filter(|v| v.distance(pos) < tune.breach.vent_reach)
                             .collect();
                         let at =
                             if wave.kind == EnemyKind::Worm && !near_vents.is_empty() && i % 2 == 1

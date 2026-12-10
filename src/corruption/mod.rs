@@ -93,6 +93,7 @@ fn simulate(
     mut hurt: MessageWriter<DamagePlayer>,
     mut trauma: MessageWriter<Trauma>,
     mut ambience: MessageWriter<AmbienceCue>,
+    safe: Option<Res<crate::encounters::InSafeRoom>>,
 ) {
     let t = &tune.corruption;
     let dt = time.delta_secs();
@@ -112,7 +113,8 @@ fn simulate(
         }
     }
     let drain = corruption::drain(v, t) * dt;
-    if drain > 0.0 {
+    // Safe rooms are isolated segments: corruption cannot reach integrity there.
+    if drain > 0.0 && !safe.is_some_and(|s| s.0) {
         hurt.write(DamagePlayer::drain(drain));
     }
     c.value = v;

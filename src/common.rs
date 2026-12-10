@@ -371,6 +371,26 @@ fn snapshot(mut q: Query<&mut SimPos>) {
     }
 }
 
+/// The player took a pickup.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct PickedUp {
+    /// What it was.
+    pub kind: crate::rules::pickups::PickupKind,
+    /// Integrity or cycles restored (0 for tokens and new weapons).
+    pub amount: f32,
+    /// Where it was.
+    pub pos: Vec3,
+}
+
+/// The log fragment on screen, if any (the HUD draws it; the pickups plugin opens it).
+#[derive(Resource, Debug, Clone, Default)]
+pub struct OpenLog {
+    /// Index into the current sector's `logs`.
+    pub index: Option<usize>,
+    /// Seconds since it opened (drives the type-on effect).
+    pub age: f32,
+}
+
 /// Registers the shared messages and the interpolation systems.
 pub struct CommonPlugin;
 
@@ -388,6 +408,8 @@ impl Plugin for CommonPlugin {
             .add_message::<SpawnEnemy>()
             .add_message::<ScanPulse>()
             .add_message::<Recoil>()
+            .add_message::<PickedUp>()
+            .init_resource::<OpenLog>()
             .init_resource::<PlayerView>()
             .init_resource::<Vitals>()
             .init_resource::<ScanField>()

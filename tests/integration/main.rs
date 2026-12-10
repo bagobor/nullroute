@@ -30,17 +30,42 @@ const CORRIDOR: &[&str] = &[
 ];
 
 fn corridor() -> LevelDef {
-    let rows = CORRIDOR
+    parse_sector(CORRIDOR, "[]", "[]")
+}
+
+/// Parses a test sector from map rows plus its `logs` and `ambushes` lists (RON).
+fn parse_sector(rows: &[&str], logs: &str, ambushes: &str) -> LevelDef {
+    let rows = rows
         .iter()
         .map(|r| format!("\"{r}\""))
         .collect::<Vec<_>>()
         .join(", ");
     let text = format!(
         r#"(name: "TEST", subtitle: "", accent: (1.0, 0.5, 0.2), ceiling: 3.0, fog_density: 0.07,
-            drone: (base_hz: 55.0, color: 0.5), breaches: [], logs: [], ambushes: [],
+            drone: (base_hz: 55.0, color: 0.5), breaches: [], logs: {logs}, ambushes: {ambushes},
             viewpoints: [], map: [{rows}])"#
     );
-    LevelDef::parse(&text).expect("test corridor parses")
+    LevelDef::parse(&text).expect("test sector parses")
+}
+
+/// Swaps in `def` as the current sector and places the player at `cell`, facing east.
+fn enter_level(app: &mut App, def: &LevelDef, cell: IVec2) {
+    use nullroute::level::{CurrentSector, Sectors};
+    app.insert_resource(LevelGrid(def.build_grid()))
+        .insert_resource(Sectors(vec![def.clone()]))
+        .insert_resource(CurrentSector {
+            index: 0,
+            def: def.clone(),
+        });
+    let c = Grid::center(cell);
+    let checkpoint = app.world().resource::<Run>().checkpoint.clone();
+    app.world_mut().write_message(EnterSector {
+        index: 0,
+        start: Vec3::new(c.x, 0.0, c.y),
+        yaw: -std::f32::consts::FRAC_PI_2,
+        checkpoint,
+    });
+    step(app, 2);
 }
 
 /// Builds a headless app with the gameplay plugins, steps until play begins, and enters
@@ -477,4 +502,205 @@ fn an_unfolded_trojan_shoots_a_bolt_that_hurts_the_player() {
         tr.damage,
         integrity(&app)
     );
+}
+
+fn enemies(app: &mut App) -> Vec<(EnemyKind, Vec3)> {
+    let mut q = app.world_mut().query::<(&Enemy, &Transform)>();
+    q.iter(app.world())
+        .map(|(e, tf)| (e.kind, tf.translation))
+        .collect()
+}
+
+#[test]
+fn an_ambush_goes_silent_first_then_sends_worms_from_the_vent_and_extras_behind() {
+    use nullroute::audio::AmbienceCue;
+    use nullroute::encounters::{Ambushes, EncountersPlugin};
+    use nullroute::rules::encounters::Ambush;
+
+    const ROWS: &[&str] = &[
+        "##############",
+        "#v...........#",
+        "#P....!......#",
+        "#............#",
+        "##############",
+    ];
+    let def = parse_sector(ROWS, "[]", "[(worms: 3, extra: [Rootkit])]");
+    let mut app = app_with(|app| {
+        app.add_message::<AmbienceCue>()
+            .add_plugins(EncountersPlugin);
+    });
+    let tune = app.world().resource::<Tune>().clone();
+    enter_level(&mut app, &def, IVec2::new(1, 2));
+    step(&mut app, 10);
+    assert!(enemies(&mut app).is_empty(), "nothing before the trigger");
+
+    // Step onto the trigger.
+    enter_level(&mut app, &def, IVec2::new(6, 2));
+    let state = app.world().resource::<Ambushes>().0[0];
+    assert!(
+        matches!(state, Ambush::Silence { .. }),
+        "stepping on it starts the silence: {state:?}"
+    );
+    assert!(
+        enemies(&mut app).is_empty(),
+        "the silence comes before the enemies"
+    );
+    step(&mut app, (tune.audio.ambush_silence * 60.0) as usize + 10);
+    let all = enemies(&mut app);
+    let worms: Vec<_> = all.iter().filter(|(k, _)| *k == EnemyKind::Worm).collect();
+    let extras: Vec<_> = all
+        .iter()
+        .filter(|(k, _)| *k == EnemyKind::Rootkit)
+        .collect();
+    assert_eq!(worms.len(), 3, "{all:?}");
+    assert_eq!(extras.len(), 1, "{all:?}");
+    let vent = Grid::center(IVec2::new(1, 1));
+    for (_, p) in &worms {
+        assert!(
+            Vec2::new(p.x, p.z).distance(vent) < 3.0,
+            "worm {p:?} came out of the vent at {vent:?}"
+        );
+    }
+    let me = player_pos(&mut app);
+    assert!(extras[0].1.x < me.x, "the extra arrived behind the player");
+
+    // Standing on a spent trigger sends nothing more.
+    step(&mut app, (tune.audio.ambush_silence * 60.0) as usize + 10);
+    assert_eq!(enemies(&mut app).len(), 4);
+}
+
+#[test]
+fn enemies_stop_at_a_safe_room_while_it_repairs_the_player() {
+    use nullroute::encounters::EncountersPlugin;
+
+    const ROWS: &[&str] = &[
+        "##############",
+        "#SSSS........#",
+        "#SSSS.......P#",
+        "#SSSS........#",
+        "##############",
+    ];
+    let def = parse_sector(ROWS, "[]", "[]");
+    let mut app = app_with(|app| {
+        app.add_plugins(EncountersPlugin);
+    });
+    let tune = app.world().resource::<Tune>().clone();
+    enter_level(&mut app, &def, IVec2::new(2, 2));
+    app.world_mut().resource_mut::<Vitals>().integrity.hp = 20.0;
+    let worm = spawn_ahead(&mut app, EnemyKind::Worm, 14.0);
+    step(&mut app, 240);
+    let grid = app.world().resource::<LevelGrid>().0.clone();
+    let p = app
+        .world()
+        .get::<Transform>(worm)
+        .expect("worm alive")
+        .translation;
+    assert!(
+        !grid.is_safe(Grid::cell_of(Vec2::new(p.x, p.z))),
+        "the worm entered the safe room: {p:?}"
+    );
+    assert!(
+        p.x < 6.0 * CELL,
+        "the worm did come to the threshold: {p:?}"
+    );
+    let hp = integrity(&app);
+    let cap = tune.player.max_integrity * tune.world.safe_regen_cap;
+    assert!(hp > 30.0 && hp <= cap, "repaired to {hp} (cap {cap})");
+}
+
+#[test]
+fn a_ransom_locked_cache_stays_until_its_ransomware_dies() {
+    use nullroute::common::DamageEnemy;
+    use nullroute::level::{SpawnLog, SpawnPickup};
+    use nullroute::pickups::{Pickup, PickupsPlugin};
+    use nullroute::rules::pickups::PickupKind;
+
+    let mut app = app_with(|app| {
+        app.add_message::<SpawnPickup>()
+            .add_message::<SpawnLog>()
+            .add_plugins(PickupsPlugin);
+    });
+    let tune = app.world().resource::<Tune>().clone();
+    // Its bolts would muddy the integrity sums.
+    app.insert_resource(nullroute::player::Invulnerable(true));
+    let p = player_pos(&mut app);
+    app.world_mut().write_message(SpawnPickup {
+        kind: PickupKind::Repair,
+        pos: p + Vec3::new(4.0, 0.0, 0.0),
+    });
+    // The cache is in the world before the ransomware wakes (as in a real sector).
+    step(&mut app, 2);
+    let ransom = spawn_ahead(&mut app, EnemyKind::Ransomware, 10.0);
+    step(&mut app, 120);
+    // Move the (now locked) cache under the player.
+    let mut q = app
+        .world_mut()
+        .query_filtered::<(Entity, &mut Transform), With<Pickup>>();
+    let (cache, mut tf) = q.single_mut(app.world_mut()).expect("one cache");
+    tf.translation = p;
+    app.world_mut().resource_mut::<Vitals>().integrity.hp = 40.0;
+    step(&mut app, 10);
+    assert!(
+        app.world().get::<Pickup>(cache).is_some(),
+        "locked cache stayed"
+    );
+    assert!(integrity(&app) <= 40.0, "a locked cache heals nothing");
+
+    app.world_mut().write_message(DamageEnemy {
+        target: ransom,
+        amount: f32::MAX,
+        point: p,
+        dir: Vec3::X,
+        knockback: 0.0,
+    });
+    step(&mut app, 10);
+    assert!(!alive(&app, ransom));
+    assert!(
+        app.world().get::<Pickup>(cache).is_none(),
+        "taken once unlocked"
+    );
+    assert!(
+        integrity(&app) >= 40.0 + tune.pickups.integrity - 1.0,
+        "healed to {}",
+        integrity(&app)
+    );
+}
+
+#[test]
+fn pressing_e_at_a_log_terminal_opens_it_and_records_it_and_e_closes_it() {
+    use nullroute::common::OpenLog;
+    use nullroute::level::{SpawnLog, SpawnPickup};
+    use nullroute::pickups::PickupsPlugin;
+
+    const ROWS: &[&str] = &[
+        "##############",
+        "#............#",
+        "#P..l........#",
+        "#............#",
+        "##############",
+    ];
+    let def = parse_sector(ROWS, r#"[(title: "T", body: "B")]"#, "[]");
+    let mut app = app_with(|app| {
+        app.add_message::<SpawnPickup>()
+            .add_message::<SpawnLog>()
+            .add_plugins(PickupsPlugin);
+    });
+    enter_level(&mut app, &def, IVec2::new(2, 2));
+    // One cell (2 m) ahead: inside interact range.
+    let at = Grid::center(IVec2::new(3, 2));
+    app.world_mut().write_message(SpawnLog {
+        index: 0,
+        pos: Vec3::new(at.x, 0.0, at.y),
+    });
+    step(&mut app, 2);
+    assert_eq!(app.world().resource::<OpenLog>().index, None);
+
+    press_key(&mut app, KeyCode::KeyE);
+    step(&mut app, 3);
+    assert_eq!(app.world().resource::<OpenLog>().index, Some(0));
+    assert!(app.world().resource::<Run>().logs_read.contains(&(0, 0)));
+
+    press_key(&mut app, KeyCode::KeyE);
+    step(&mut app, 3);
+    assert_eq!(app.world().resource::<OpenLog>().index, None);
 }

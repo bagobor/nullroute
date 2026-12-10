@@ -3,9 +3,11 @@
 
 mod ai;
 mod combat;
+mod encounters;
 mod flags;
 mod grid;
 mod level;
+mod pickups;
 mod systems;
 
 use nullroute::rules::tuning::Tuning;

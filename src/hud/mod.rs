@@ -1,6 +1,7 @@
 //! The HUD. It reads true values but shows a separate [`HudDisplay`], so corruption can
 //! make it lie without touching game state.
 
+mod feed;
 mod status;
 pub mod widgets;
 
@@ -100,10 +101,16 @@ pub struct HudPlugin;
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<HudDisplay>()
+            .init_resource::<feed::CardClock>()
             .init_resource::<HudRng>()
             .add_systems(
                 OnEnter(InRun),
-                (reset_display, widgets::spawn_hud, status::spawn_status),
+                (
+                    reset_display,
+                    widgets::spawn_hud,
+                    status::spawn_status,
+                    feed::spawn_feed,
+                ),
             )
             .add_systems(
                 Update,
@@ -113,6 +120,11 @@ impl Plugin for HudPlugin {
                     widgets::refresh_hurt_arrow,
                     status::refresh_status,
                     status::error_dialogs,
+                    feed::title_card,
+                    feed::toasts,
+                    feed::key_slots,
+                    feed::hints,
+                    feed::log_panel,
                 )
                     .chain()
                     .run_if(in_state(AppState::Playing)),
