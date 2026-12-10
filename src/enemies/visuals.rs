@@ -22,6 +22,20 @@ pub struct EnemyAssets {
     pub cube: Handle<Mesh>,
     /// Cone (worm head).
     pub cone: Handle<Mesh>,
+    /// Low-poly sphere (bomb core).
+    pub sphere: Handle<Mesh>,
+    /// Faceted gem (trojan core).
+    pub octa: Handle<Mesh>,
+    /// Ring (ransomware lock).
+    pub torus: Handle<Mesh>,
+    /// Trojan disguise: cache body.
+    pub cache: Handle<StandardMaterial>,
+    /// Trojan disguise: cache glow band.
+    pub cache_glow: Handle<StandardMaterial>,
+    /// Trojan disguise: terminal case.
+    pub terminal: Handle<StandardMaterial>,
+    /// Trojan disguise: terminal screen.
+    pub terminal_screen: Handle<StandardMaterial>,
 }
 
 /// Emission of an unseen enemy body relative to a scanned one (3.0): visible up close
@@ -93,6 +107,30 @@ pub fn setup_assets(
         }),
         cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
         cone: meshes.add(Cone::new(0.5, 1.0)),
+        sphere: meshes.add(Sphere::new(0.5).mesh().ico(2).expect("ico sphere")),
+        octa: meshes.add(Sphere::new(0.5).mesh().ico(0).expect("ico gem")),
+        torus: meshes.add(Torus::new(0.38, 0.5)),
+        // Disguises copy the look of real caches and terminals (cyan loot, amber screens).
+        cache: materials.add(StandardMaterial {
+            base_color: Color::linear_rgb(0.02, 0.03, 0.035),
+            perceptual_roughness: 0.6,
+            ..default()
+        }),
+        cache_glow: materials.add(StandardMaterial {
+            base_color: Color::linear_rgb(0.4, 1.6, 2.0),
+            unlit: true,
+            ..default()
+        }),
+        terminal: materials.add(StandardMaterial {
+            base_color: Color::linear_rgb(0.02, 0.02, 0.025),
+            perceptual_roughness: 0.7,
+            ..default()
+        }),
+        terminal_screen: materials.add(StandardMaterial {
+            base_color: Color::linear_rgb(1.2, 0.6, 0.15),
+            unlit: true,
+            ..default()
+        }),
     });
 }
 
@@ -101,11 +139,14 @@ pub fn attach_body(
     commands: &mut Commands,
     e: Entity,
     kind: EnemyKind,
+    as_terminal: bool,
     assets: &EnemyAssets,
     rng: &mut Rng,
 ) {
-    // Until their own bodies exist (stage 4), every kind uses the worm body.
-    let _ = kind;
+    if kind != EnemyKind::Worm {
+        super::bodies::attach(commands, e, kind, as_terminal, assets);
+        return;
+    }
     let mut segs = Vec::new();
     commands.entity(e).with_children(|p| {
         let head = p
@@ -244,17 +285,20 @@ pub fn animate_bodies(
 
 /// Swaps enemy parts to the flash material while their owner is flashing.
 pub fn hit_flash(
-    enemies: Query<&Enemy>,
+    tune: Res<crate::config::Tune>,
+    enemies: Query<(&Enemy, &super::Brain)>,
     assets: Res<EnemyAssets>,
     mut parts: Query<(&EnemyPart, &mut MeshMaterial3d<StandardMaterial>)>,
 ) {
     for (part, mut mat) in &mut parts {
-        let Ok(e) = enemies.get(part.owner) else {
+        let Ok((e, brain)) = enemies.get(part.owner) else {
             continue;
         };
+        // A wind-up glows at full strength even in the dark: attacks are always telegraphed.
+        let winding = brain.windup(&tune) > 0.0;
         let want = if e.flash > 0.0 {
             &assets.flash
-        } else if e.tagged > 0.0 {
+        } else if e.tagged > 0.0 || winding {
             &part.lit
         } else {
             &part.base

@@ -116,9 +116,10 @@ pub fn spawn_rig(p: &mut ChildSpawnerCommands, eye: f32, tune: &Tune) {
                 far: 10.0,
                 ..default()
             }),
+            // Low: the metal weapons reflect ambient strongly at grazing angles (recoil).
             AmbientLight {
                 color: Color::linear_rgb(0.6, 0.7, 1.0),
-                brightness: 30.0,
+                brightness: 12.0,
                 ..default()
             },
             RenderLayers::layer(VIEW_LAYER),

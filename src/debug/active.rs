@@ -62,6 +62,9 @@ fn apply_start_flags(
     }
 }
 
+/// How far ahead `--spawn` places enemies when `--spawn-dist` is not given (m).
+const DEFAULT_SPAWN_DIST: f32 = 6.0;
+
 fn hold_corruption(flags: Res<DebugFlags>, mut c: ResMut<Corruption>) {
     if let Some(v) = flags.corruption {
         c.value = v;
@@ -125,7 +128,7 @@ fn on_enter_sector(
         let off = (i as f32 - (flags.spawn.len() as f32 - 1.0) * 0.5) * 1.6;
         spawn.write(SpawnEnemy {
             kind: *kind,
-            pos: sim.cur + flat * 6.0 + right * off,
+            pos: sim.cur + flat * flags.spawn_dist.unwrap_or(DEFAULT_SPAWN_DIST) + right * off,
             as_terminal: false,
             origin: SpawnOrigin::Ambush,
         });

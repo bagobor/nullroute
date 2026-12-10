@@ -358,3 +358,123 @@ fn holding_a_compiling_patch_seals_the_breach_opens_the_gate_and_derezzes_its_sp
         "the breach's spawn de-rezzed with it"
     );
 }
+
+fn spawn_ahead(app: &mut App, kind: EnemyKind, metres: f32) -> Entity {
+    let p = player_pos(app);
+    app.world_mut().write_message(SpawnEnemy {
+        kind,
+        pos: p + Vec3::new(metres, 0.0, 0.0),
+        as_terminal: false,
+        origin: SpawnOrigin::Placed,
+    });
+    step(app, 2);
+    let mut q = app.world_mut().query::<(Entity, &Enemy, &Transform)>();
+    q.iter(app.world())
+        .filter(|(_, e, tf)| e.kind == kind && (tf.translation.x - p.x - metres).abs() < 0.6)
+        .map(|(id, _, _)| id)
+        .next()
+        .expect("spawned enemy")
+}
+
+fn alive(app: &App, e: Entity) -> bool {
+    app.world().get::<Enemy>(e).is_some()
+}
+
+fn integrity(app: &App) -> f32 {
+    app.world().resource::<Vitals>().integrity.hp
+}
+
+#[test]
+fn a_shot_logic_bomb_blasts_the_player_in_range_and_sets_off_its_neighbour() {
+    use nullroute::common::DamageEnemy;
+    let mut app = app();
+    let tune = app.world().resource::<Tune>().clone();
+    let bomb = &tune.enemies.logic_bomb;
+    // Outside its trigger range, inside its blast radius; the second bomb sits inside
+    // the first one's blast but far from the player.
+    let near = bomb.trigger_range + 0.6;
+    let a = spawn_ahead(&mut app, EnemyKind::LogicBomb, near);
+    let b = spawn_ahead(
+        &mut app,
+        EnemyKind::LogicBomb,
+        near + bomb.area_radius * 0.6,
+    );
+    step(&mut app, 30);
+    assert!(alive(&app, a) && alive(&app, b), "nothing set them off yet");
+    let before = integrity(&app);
+
+    let at = app.world().get::<Transform>(a).unwrap().translation;
+    app.world_mut().write_message(DamageEnemy {
+        target: a,
+        amount: 5.0,
+        point: at,
+        dir: Vec3::X,
+        knockback: 0.0,
+    });
+    step(&mut app, 10);
+    assert!(!alive(&app, a), "the shot bomb went off");
+    assert!(!alive(&app, b), "its blast set off the neighbour");
+    assert!(
+        integrity(&app) < before,
+        "the player {near} m away took blast damage"
+    );
+}
+
+#[test]
+fn woken_ransomware_locks_nearby_doors_until_it_dies() {
+    use nullroute::common::DamageEnemy;
+    use nullroute::level::{Door, DoorKind};
+    let mut app = app();
+    app.insert_resource(nullroute::player::Invulnerable(true));
+    let p = player_pos(&mut app);
+    let cell = Grid::cell_of(Vec2::new(p.x + 2.0 * CELL, p.z));
+    let door = app
+        .world_mut()
+        .spawn(Door {
+            cell,
+            kind: DoorKind::Auto,
+            open: 0.0,
+            ransom_locks: 0,
+        })
+        .id();
+    let r = spawn_ahead(&mut app, EnemyKind::Ransomware, 8.0);
+    step(&mut app, 10);
+    assert_eq!(
+        app.world().get::<Door>(door).unwrap().ransom_locks,
+        1,
+        "seeing the player woke it and it locked the door"
+    );
+
+    app.world_mut().write_message(DamageEnemy {
+        target: r,
+        amount: f32::MAX,
+        point: p,
+        dir: Vec3::X,
+        knockback: 0.0,
+    });
+    step(&mut app, 3);
+    assert!(!alive(&app, r));
+    assert_eq!(app.world().get::<Door>(door).unwrap().ransom_locks, 0);
+}
+
+#[test]
+fn an_unfolded_trojan_shoots_a_bolt_that_hurts_the_player() {
+    let mut app = app();
+    let tune = app.world().resource::<Tune>().clone();
+    let tr = &tune.enemies.trojan;
+    let t = spawn_ahead(&mut app, EnemyKind::Trojan, tr.trigger_range - 0.5);
+    let before = integrity(&app);
+    // Unfold + reaction + wind-up, then the bolt's flight; nothing lands before the
+    // unfold and wind-up tells have played.
+    let tells = tr.fuse + tr.reaction + tr.windup;
+    step(&mut app, ((tells - 0.1) * 60.0) as usize);
+    assert_eq!(integrity(&app), before, "no damage during its tells");
+    step(&mut app, 90);
+    assert!(alive(&app, t));
+    assert!(
+        integrity(&app) <= before - tr.damage + 0.01,
+        "a bolt hit for {}: {before} -> {}",
+        tr.damage,
+        integrity(&app)
+    );
+}

@@ -14,6 +14,8 @@ pub struct DebugFlags {
     pub all_weapons: bool,
     /// Enemies to spawn ahead of the player.
     pub spawn: Vec<EnemyKind>,
+    /// How far ahead `--spawn` places enemies (m).
+    pub spawn_dist: Option<f32>,
     /// Corruption held at this value.
     pub corruption: Option<f32>,
     /// Named viewpoint.
@@ -76,6 +78,7 @@ pub fn parse(args: &[String]) -> Result<DebugFlags, String> {
                     );
                 }
             }
+            "--spawn-dist" => f.spawn_dist = Some(num::<f32>(a, it.next())?.clamp(1.0, 40.0)),
             "--corruption" => f.corruption = Some(num::<f32>(a, it.next())?.clamp(0.0, 100.0)),
             "--viewpoint" => {
                 f.viewpoint = Some(it.next().ok_or("--viewpoint needs a name")?.clone())

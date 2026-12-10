@@ -3,7 +3,7 @@
 
 pub mod post;
 
-use crate::common::{EnemyKilled, Impact, ImpactKind, SectorScoped, ShotTrace};
+use crate::common::{EnemyKilled, Explosion, Impact, ImpactKind, SectorScoped, ShotTrace};
 use crate::config::{Settings, Tune};
 use crate::rules::combat::WeaponSlot;
 use crate::rules::rng::Rng;
@@ -85,19 +85,26 @@ fn setup(
     commands.insert_resource(FxRng(Rng::new(77)));
 }
 
+/// Tracers begin this far along the shot from the muzzle (m).
+const TRACER_START: f32 = 0.8;
+
 fn spawn_tracers(mut commands: Commands, mut traces: MessageReader<ShotTrace>, fx: Res<FxAssets>) {
     for t in traces.read() {
-        let d = t.to - t.from;
+        // Start past the muzzle flash: a beam's near end beside the camera would fill
+        // the screen.
+        let dir = (t.to - t.from).normalize_or_zero();
+        let from = t.from + dir * TRACER_START;
+        let d = t.to - from;
         let len = d.length();
-        if len < 0.2 {
+        if len < 0.2 || d.dot(dir) <= 0.0 {
             continue;
         }
         let (width, life, mat) = match t.slot {
-            WeaponSlot::Checksum => (0.05, 0.35, fx.beam.clone()),
+            WeaponSlot::Checksum => (0.035, 0.35, fx.beam.clone()),
             WeaponSlot::Frag => (0.012, 0.05, fx.tracer.clone()),
             _ => (0.018, 0.06, fx.tracer.clone()),
         };
-        let mid = t.from + d * 0.5;
+        let mid = from + d * 0.5;
         commands.spawn((
             Tracer {
                 life,
@@ -116,11 +123,17 @@ fn spawn_tracers(mut commands: Commands, mut traces: MessageReader<ShotTrace>, f
     }
 }
 
+/// Particles in a logic-bomb blast.
+const BLAST_PARTICLES: usize = 40;
+/// Peak blast light (lumens).
+const BLAST_LIGHT: f32 = 120000.0;
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_particles(
     mut commands: Commands,
     mut impacts: MessageReader<Impact>,
     mut kills: MessageReader<EnemyKilled>,
+    mut blasts: MessageReader<Explosion>,
     fx: Res<FxAssets>,
     mut rng: ResMut<FxRng>,
     live: Query<(), With<Particle>>,
@@ -176,6 +189,53 @@ fn spawn_particles(
             0.3,
             mat,
         );
+    }
+    for x in blasts.read() {
+        let at = x.pos + Vec3::Y * 0.5;
+        burst(
+            &mut commands,
+            &mut rng.0,
+            at,
+            Vec3::Y,
+            BLAST_PARTICLES,
+            x.radius * 1.6,
+            0.06,
+            0.9,
+            &fx.spark,
+        );
+        burst(
+            &mut commands,
+            &mut rng.0,
+            at,
+            Vec3::Y,
+            BLAST_PARTICLES / 2,
+            x.radius,
+            0.09,
+            1.1,
+            &fx.corrupt,
+        );
+        let peak = if settings.reduce_effects {
+            BLAST_LIGHT * 0.3
+        } else {
+            BLAST_LIGHT
+        };
+        commands.spawn((
+            FlashLight {
+                life: 0.3,
+                total: 0.3,
+                peak,
+            },
+            PointLight {
+                color: Color::linear_rgb(1.0, 0.45, 0.5),
+                intensity: peak,
+                range: x.radius * 2.5,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::from_translation(at),
+            SectorScoped,
+            DespawnOnExit(InRun),
+        ));
     }
     for k in kills.read() {
         let at = k.pos + Vec3::Y * 0.5;

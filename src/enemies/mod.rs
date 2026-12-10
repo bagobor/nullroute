@@ -1,14 +1,16 @@
 //! Malicious code. Each enemy holds its state machine in the [`Brain`] component; the
 //! machines themselves are pure functions in `rules::ai`.
 
+pub mod bodies;
+pub mod hazards;
 pub mod visuals;
 
 use crate::common::{
-    DamageEnemy, DamagePlayer, EnemyKilled, Hittable, LevelGrid, PlaySfx, PlayerView, SectorScoped,
-    Sfx, SimPos, SlowZone, SpawnEnemy, SpawnOrigin, Trauma,
+    DamageEnemy, DamagePlayer, EnemyKilled, Explosion, Hittable, LevelGrid, PlaySfx, PlayerView,
+    SectorScoped, Sfx, SimPos, SlowZone, SpawnEnemy, SpawnOrigin, Trauma,
 };
 use crate::config::Tune;
-use crate::rules::ai::{Action, Senses, Worm};
+use crate::rules::ai::{Action, LogicBomb, Ransomware, Rootkit, Senses, Trojan, Worm};
 use crate::rules::combat::{DamageOutcome, Health};
 use crate::rules::grid::{FlowField, Grid};
 use crate::rules::rng::Rng;
@@ -41,6 +43,8 @@ pub struct Enemy {
     pub cooldown: f32,
     /// Seconds it stays lit after a scan pulse swept it (its position is known).
     pub tagged: f32,
+    /// Per-enemy random value 0..1 (strafe side, animation phase).
+    pub seed: f32,
 }
 
 /// The per-kind state machine.
@@ -48,7 +52,59 @@ pub struct Enemy {
 pub enum Brain {
     /// Worm machine.
     Worm(Worm),
+    /// Trojan machine.
+    Trojan(Trojan),
+    /// Ransomware machine.
+    Ransomware(Ransomware),
+    /// Rootkit machine.
+    Rootkit(Rootkit),
+    /// Logic bomb machine.
+    LogicBomb(LogicBomb),
 }
+
+impl Brain {
+    /// The starting machine for a kind.
+    pub fn new(kind: EnemyKind) -> Self {
+        match kind {
+            EnemyKind::Worm => Brain::Worm(Worm::Emerge { t: Worm::EMERGE }),
+            EnemyKind::Trojan => Brain::Trojan(Trojan::Disguised),
+            EnemyKind::Ransomware => Brain::Ransomware(Ransomware::Dormant),
+            EnemyKind::Rootkit => Brain::Rootkit(Rootkit::Stalk),
+            EnemyKind::LogicBomb => Brain::LogicBomb(LogicBomb::Armed),
+        }
+    }
+
+    /// 0..1 how far into an attack wind-up the enemy is (for the visual tell).
+    pub fn windup(&self, tune: &Tune) -> f32 {
+        let frac = |t: f32, total: f32| (1.0 - t / total.max(0.01)).clamp(0.0, 1.0);
+        match *self {
+            Brain::Trojan(Trojan::Windup { t }) => frac(t, tune.enemies.trojan.windup),
+            Brain::Ransomware(Ransomware::Windup { t }) => frac(t, tune.enemies.ransomware.windup),
+            Brain::Ransomware(Ransomware::Burst { .. }) => 1.0,
+            Brain::Rootkit(Rootkit::Windup { t }) => frac(t, tune.enemies.rootkit.windup),
+            Brain::LogicBomb(LogicBomb::Fuse { t }) => frac(t, tune.enemies.logic_bomb.fuse),
+            _ => 0.0,
+        }
+    }
+}
+
+/// An A* route toward the player, for stalkers (trojans, ransomware, rootkits).
+#[derive(Component, Debug, Default)]
+pub struct Path {
+    cells: Vec<IVec2>,
+    repath: f32,
+}
+
+/// Seconds between A* replans.
+const REPATH: f32 = 0.45;
+/// A* node budget per plan.
+const PATH_BUDGET: usize = 2400;
+/// Within this range and in sight, stalkers walk straight at the player (m).
+const DIRECT_RANGE: f32 = 6.0;
+/// A rootkit's strike connects if the player is still within this multiple of its reach.
+const STRIKE_LEEWAY: f32 = 1.4;
+/// Rootkits whisper when the player is closer than this (m).
+const WHISPER_RANGE: f32 = 11.0;
 
 /// Shared swarm flow field toward the player.
 #[derive(Resource, Debug, Default)]
@@ -76,14 +132,12 @@ fn spawn_enemies(
 ) {
     for m in msgs.read() {
         let stats = tune.enemy(m.kind);
-        let brain = match m.kind {
-            EnemyKind::Worm => Brain::Worm(Worm::Emerge { t: Worm::EMERGE }),
-            // Other kinds arrive in later stages; until then they spawn as worms.
-            _ => Brain::Worm(Worm::Emerge { t: Worm::EMERGE }),
-        };
+        let brain = Brain::new(m.kind);
         let center_y = match m.kind {
             EnemyKind::Worm => 0.3,
-            _ => 0.9,
+            EnemyKind::LogicBomb => 0.35,
+            EnemyKind::Trojan => 0.9,
+            EnemyKind::Ransomware | EnemyKind::Rootkit => 1.0,
         };
         let e = commands
             .spawn((
@@ -99,6 +153,7 @@ fn spawn_enemies(
                     age: 0.0,
                     cooldown: 0.0,
                     tagged: 0.0,
+                    seed: rng.0.f32(),
                 },
                 brain,
                 Hittable {
@@ -112,7 +167,10 @@ fn spawn_enemies(
                 DespawnOnExit(InRun),
             ))
             .id();
-        visuals::attach_body(&mut commands, e, m.kind, &mats, &mut rng.0);
+        if !matches!(m.kind, EnemyKind::Worm | EnemyKind::LogicBomb) {
+            commands.entity(e).insert(Path::default());
+        }
+        visuals::attach_body(&mut commands, e, m.kind, m.as_terminal, &mats, &mut rng.0);
     }
 }
 
@@ -144,6 +202,39 @@ fn swarm_dir(swarm: &Swarm, pos: Vec2, target: Vec2, direct: bool) -> Vec2 {
     }
 }
 
+/// Direction along an A* path toward the player, replanning every [`REPATH`] seconds.
+fn path_dir(grid: &Grid, path: &mut Path, pos: Vec2, target: Vec2, dt: f32) -> Vec2 {
+    path.repath -= dt;
+    let here = Grid::cell_of(pos);
+    if path.repath <= 0.0 || path.cells.is_empty() {
+        path.repath = REPATH;
+        path.cells = grid
+            .astar(here, Grid::cell_of(target), PATH_BUDGET)
+            .unwrap_or_default();
+    }
+    // Drop cells already reached.
+    while let Some(&c) = path.cells.first() {
+        if c == here || Grid::center(c).distance(pos) < 0.35 {
+            path.cells.remove(0);
+        } else {
+            break;
+        }
+    }
+    match path.cells.first() {
+        Some(&c) => (Grid::center(c) - pos).normalize_or_zero(),
+        None => (target - pos).normalize_or_zero(),
+    }
+}
+
+/// Everything an enemy can cause in one step.
+type EnemyOut<'w> = (
+    MessageWriter<'w, DamagePlayer>,
+    MessageWriter<'w, PlaySfx>,
+    MessageWriter<'w, hazards::FireBolt>,
+    MessageWriter<'w, DamageEnemy>,
+    MessageWriter<'w, Trauma>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn think(
     time: Res<Time>,
@@ -152,19 +243,25 @@ fn think(
     grid: Option<Res<LevelGrid>>,
     swarm: Res<Swarm>,
     zones: Query<(&Transform, &SlowZone)>,
-    mut q: Query<(&mut Enemy, &mut Brain, &mut SimPos)>,
+    mut q: Query<(
+        Entity,
+        &mut Enemy,
+        &mut Brain,
+        &mut SimPos,
+        Option<&mut Path>,
+    )>,
     scan: Res<crate::common::ScanField>,
     mut rng: ResMut<EnemyRng>,
-    mut hurt: MessageWriter<DamagePlayer>,
-    mut sfx: MessageWriter<PlaySfx>,
+    mut out: EnemyOut,
 ) {
+    let (hurt, sfx, bolts, dmg, trauma) = &mut out;
     let Some(grid) = grid else { return };
     let dt = time.delta_secs();
     let player = Vec2::new(view.pos.x, view.pos.z);
     // Snapshot positions for separation.
     let others: Vec<(Vec2, EnemyKind)> = q
         .iter()
-        .map(|(e, _, s)| (Vec2::new(s.cur.x, s.cur.z), e.kind))
+        .map(|(_, e, _, s, _)| (Vec2::new(s.cur.x, s.cur.z), e.kind))
         .collect();
     let zone_list: Vec<(Vec2, f32, f32)> = zones
         .iter()
@@ -177,7 +274,7 @@ fn think(
         })
         .collect();
 
-    for (mut enemy, mut brain, mut sim) in &mut q {
+    for (id, mut enemy, mut brain, mut sim, mut path) in &mut q {
         enemy.age += dt;
         enemy.stagger = (enemy.stagger - dt).max(0.0);
         enemy.flash = (enemy.flash - dt).max(0.0);
@@ -196,7 +293,7 @@ fn think(
             dist,
             sees_player: sees,
             watched: false,
-            revealed: false,
+            revealed: enemy.tagged > 0.0,
             hurt: enemy.stagger > 0.0,
         };
         let slow = zone_list
@@ -209,37 +306,136 @@ fn think(
             speed *= 0.15;
         }
 
-        let mut desired = Vec2::ZERO;
-        match *brain {
+        // 1. Decide.
+        let before = *brain;
+        let action = match *brain {
             Brain::Worm(state) => {
                 // Placed worms lie dormant until they see the player.
                 let dormant = matches!(state, Worm::Emerge { .. })
                     && enemy.origin == SpawnOrigin::Placed
                     && !sees;
-                let (next, action) = if dormant {
+                let (next, a) = if dormant {
                     (state, Action::Idle)
                 } else {
                     state.step(&senses, &stats)
                 };
                 *brain = Brain::Worm(next);
-                match action {
-                    Action::Approach => {
-                        desired = swarm_dir(&swarm, pos, player, sees && dist < 5.0) * speed;
+                a
+            }
+            Brain::Trojan(state) => {
+                let (next, a) = state.step(&senses, &stats);
+                *brain = Brain::Trojan(next);
+                a
+            }
+            Brain::Ransomware(state) => {
+                let (next, a) = state.step(&senses, &stats);
+                *brain = Brain::Ransomware(next);
+                a
+            }
+            Brain::Rootkit(state) => {
+                let (next, a) = state.step(&senses, &stats);
+                *brain = Brain::Rootkit(next);
+                a
+            }
+            Brain::LogicBomb(state) => {
+                let (next, a) = state.step(&senses, &stats);
+                *brain = Brain::LogicBomb(next);
+                a
+            }
+        };
+
+        // 2. Tells on state entry.
+        match (before, *brain) {
+            (Brain::Trojan(Trojan::Disguised), Brain::Trojan(Trojan::Unfold { .. })) => {
+                sfx.write(PlaySfx::at(Sfx::TrojanReveal, sim.cur));
+                trauma.write(Trauma(0.15));
+            }
+            (Brain::Ransomware(Ransomware::Dormant), Brain::Ransomware(_)) => {
+                sfx.write(PlaySfx::at(Sfx::Lock, sim.cur));
+            }
+            (Brain::Rootkit(Rootkit::Stalk), Brain::Rootkit(Rootkit::Windup { .. })) => {
+                sfx.write(PlaySfx::at(Sfx::RootkitWindup, sim.cur));
+            }
+            (Brain::Rootkit(r), Brain::Rootkit(Rootkit::Flee { .. }))
+                if !matches!(r, Rootkit::Flee { .. }) =>
+            {
+                sfx.write(PlaySfx::at(Sfx::RootkitWhisper, sim.cur).pitch(1.4));
+            }
+            _ => {}
+        }
+
+        // 3. Act.
+        let toward = |path: Option<&mut Path>| -> Vec2 {
+            match path {
+                Some(p) if !(sees && dist < DIRECT_RANGE) => path_dir(&grid, p, pos, player, dt),
+                _ => swarm_dir(&swarm, pos, player, sees && dist < 5.0),
+            }
+        };
+        let mut desired = Vec2::ZERO;
+        match action {
+            Action::Approach => desired = toward(path.as_deref_mut()) * speed,
+            Action::Retreat => {
+                let away = (pos - player).normalize_or_zero();
+                let side = Vec2::new(-away.y, away.x) * (enemy.seed - 0.5);
+                desired = (away + side).normalize_or_zero() * speed * 0.8;
+            }
+            Action::Strafe => {
+                let to = (player - pos).normalize_or_zero();
+                let flip = if (enemy.age * 0.4 + enemy.seed * 7.0).sin() > 0.0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                desired = Vec2::new(-to.y, to.x) * flip * speed * 0.7;
+            }
+            Action::Strike if enemy.cooldown <= 0.0 && view.alive => {
+                let reach = stats.attack_range * STRIKE_LEEWAY;
+                if dist <= reach {
+                    hurt.write(DamagePlayer::hit(stats.damage, sim.cur));
+                    let (sound, pitch) = match enemy.kind {
+                        EnemyKind::Rootkit => (Sfx::WormBite, 0.55),
+                        _ => (Sfx::WormBite, 1.0),
+                    };
+                    sfx.write(PlaySfx::at(sound, sim.cur).gain(0.9).pitch(pitch));
+                    if enemy.kind == EnemyKind::Rootkit {
+                        trauma.write(Trauma(0.45));
                     }
-                    Action::Retreat => {
-                        desired = (pos - player).normalize_or_zero() * speed * 0.6;
-                    }
-                    Action::Strike if enemy.cooldown <= 0.0 && view.alive => {
-                        hurt.write(DamagePlayer::hit(stats.damage, sim.cur));
-                        sfx.write(PlaySfx::at(Sfx::WormBite, sim.cur).gain(0.9));
-                        enemy.cooldown = tune.enemies.melee_cooldown;
-                    }
-                    _ => {}
                 }
-                enemy.voice -= dt;
-                if enemy.voice <= 0.0 && !dormant {
+                enemy.cooldown = tune.enemies.melee_cooldown;
+            }
+            Action::Fire if view.alive => {
+                let from = sim.cur + Vec3::Y * (stats.radius + 0.6);
+                bolts.write(hazards::FireBolt {
+                    from,
+                    // Aim at the chest: bolts read as incoming fire, not a face-full.
+                    target: view.pos + Vec3::Y * hazards::CHEST,
+                    speed: stats.projectile_speed,
+                    damage: stats.damage,
+                    spread: rng.0.in_disc() * 0.04,
+                });
+                sfx.write(PlaySfx::at(Sfx::EnemyShot, from));
+            }
+            Action::Explode => {
+                dmg.write(DamageEnemy {
+                    target: id,
+                    amount: f32::MAX,
+                    point: sim.cur,
+                    dir: Vec3::Y,
+                    knockback: 0.0,
+                });
+            }
+            _ => {}
+        }
+
+        // 4. Voices: chitter, whisper, tick.
+        enemy.voice -= dt;
+        if enemy.voice <= 0.0 {
+            match *brain {
+                Brain::Worm(state) => {
                     enemy.voice = rng.0.range(1.2, 3.5);
-                    if dist < 22.0 {
+                    let dormant =
+                        matches!(state, Worm::Emerge { .. }) && enemy.origin == SpawnOrigin::Placed;
+                    if dist < 22.0 && !dormant {
                         let pitch = rng.0.range(0.85, 1.2);
                         sfx.write(
                             PlaySfx::at(Sfx::WormChitter, sim.cur)
@@ -248,10 +444,34 @@ fn think(
                         );
                     }
                 }
+                Brain::Rootkit(_) => {
+                    enemy.voice = rng.0.range(2.5, 5.0);
+                    if dist < WHISPER_RANGE {
+                        sfx.write(PlaySfx::at(Sfx::RootkitWhisper, sim.cur).gain(0.7));
+                    }
+                }
+                Brain::LogicBomb(b) => {
+                    enemy.voice = b.tick_interval(&stats);
+                    let fast = matches!(b, LogicBomb::Fuse { .. });
+                    let sound = if fast { Sfx::TickFast } else { Sfx::Tick };
+                    sfx.write(PlaySfx::at(sound, sim.cur));
+                }
+                _ => enemy.voice = rng.0.range(3.0, 6.0),
             }
         }
 
-        // Separation keeps the swarm from collapsing into one blob.
+        // Anchored kinds don't move.
+        let anchored = matches!(
+            *brain,
+            Brain::Trojan(Trojan::Disguised | Trojan::Unfold { .. }) | Brain::LogicBomb(_)
+        );
+        if anchored {
+            enemy.vel = Vec2::ZERO;
+            enemy.knock = Vec2::ZERO;
+            continue;
+        }
+
+        // Separation keeps groups from collapsing into one blob.
         let mut push = Vec2::ZERO;
         for (o, _) in &others {
             let d = pos - *o;
@@ -291,6 +511,7 @@ fn resolve_damage(
     mut killed: MessageWriter<EnemyKilled>,
     mut sfx: MessageWriter<PlaySfx>,
     mut trauma: MessageWriter<Trauma>,
+    mut blasts: MessageWriter<Explosion>,
 ) {
     for m in msgs.read() {
         let Ok((mut enemy, sim)) = q.get_mut(m.target) else {
@@ -309,6 +530,14 @@ fn resolve_damage(
                 }
             }
             DamageOutcome::Killed => {
+                if enemy.kind == EnemyKind::LogicBomb {
+                    blasts.write(Explosion {
+                        pos: sim.cur,
+                        radius: stats.area_radius,
+                        damage: stats.damage,
+                        hurts_player: true,
+                    });
+                }
                 killed.write(EnemyKilled {
                     kind: Some(enemy.kind),
                     pos: sim.cur,
@@ -328,17 +557,27 @@ impl Plugin for EnemiesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Swarm>()
             .init_resource::<EnemyRng>()
-            .add_systems(Startup, visuals::setup_assets)
+            .add_message::<hazards::FireBolt>()
+            .add_observer(hazards::release_locks)
+            .add_systems(Startup, (visuals::setup_assets, hazards::setup))
             .add_systems(
                 FixedUpdate,
-                (spawn_enemies, update_swarm_field, think)
+                (
+                    spawn_enemies,
+                    update_swarm_field,
+                    think,
+                    hazards::take_locks,
+                    hazards::spawn_bolts,
+                    hazards::move_bolts,
+                )
                     .chain()
                     .in_set(SimSet::Enemies),
             )
             .add_systems(FixedUpdate, resolve_damage.in_set(SimSet::Resolve))
+            .add_systems(FixedUpdate, hazards::explosions.in_set(SimSet::World))
             .add_systems(
                 Update,
-                (visuals::animate_bodies, visuals::hit_flash)
+                (visuals::animate_bodies, visuals::hit_flash, bodies::animate)
                     .in_set(FrameSet::Visual)
                     .after(crate::common::InterpolateSet),
             )

@@ -1,6 +1,7 @@
 //! Unit tests for NULL ROUTE's pure rules (no Bevy app, no I/O beyond compile-time
 //! fixtures). Run with `cargo test --test unit`.
 
+mod ai;
 mod combat;
 mod flags;
 mod grid;

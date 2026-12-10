@@ -24,9 +24,18 @@ pub struct FlashMesh(pub WeaponSlot);
 #[derive(Component, Debug, Clone, Copy)]
 pub struct RoundLed(pub u32);
 
-/// The light that flashes on every shot.
+/// A light that flashes on every shot. One lights the world at full strength; a second,
+/// much weaker one lights the weapon itself, so the gun reads but never blows out.
 #[derive(Component, Debug, Clone, Copy)]
-pub struct MuzzleLight;
+pub struct MuzzleLight {
+    /// Fraction of the weapon's flash intensity this light gets.
+    share: f32,
+}
+
+/// How far ahead of the eye the room-lighting muzzle flash sits (m).
+const ROOM_FLASH_AHEAD: f32 = 2.2;
+/// Share of the muzzle flash that lights the view model.
+const VIEW_FLASH_SHARE: f32 = 0.015;
 
 /// Shared view-model materials.
 #[derive(Resource, Debug, Clone)]
@@ -120,7 +129,7 @@ pub fn build_view_models(
     let metal = materials.add(StandardMaterial {
         base_color: Color::linear_rgb(0.05, 0.055, 0.065),
         metallic: 0.85,
-        perceptual_roughness: 0.32,
+        perceptual_roughness: 0.45,
         ..default()
     });
     let grip = materials.add(StandardMaterial {
@@ -149,7 +158,7 @@ pub fn build_view_models(
         ..default()
     });
     let flash = materials.add(StandardMaterial {
-        base_color: Color::linear_rgb(5.0, 7.0, 8.0),
+        base_color: Color::linear_rgb(2.2, 3.0, 3.6),
         unlit: true,
         alpha_mode: AlphaMode::Add,
         cull_mode: None,
@@ -163,21 +172,28 @@ pub fn build_view_models(
 
     let layer = RenderLayers::layer(LAYER);
     commands.entity(anchor).with_children(|a| {
-        // The muzzle light lights the room and the weapon itself.
-        a.spawn((
-            MuzzleLight,
-            PointLight {
-                color: Color::linear_rgb(0.7, 0.92, 1.0),
-                intensity: 0.0,
-                range: 10.0,
-                radius: 0.05,
-                shadow_maps_enabled: false,
-                ..default()
-            },
-            Transform::from_xyz(0.2, -0.1, -0.9),
-            Visibility::Hidden,
-            RenderLayers::from_layers(&[WORLD_LAYER, LAYER]),
-        ));
+        // One light for the room, one (much weaker) for the weapon. Layers alone do not
+        // keep the room light off the view model, so it sits well ahead of the muzzle:
+        // it lights what you shoot at, and falls off before it reaches the gun.
+        for (share, layers, ahead) in [
+            (1.0, RenderLayers::layer(WORLD_LAYER), ROOM_FLASH_AHEAD),
+            (VIEW_FLASH_SHARE, RenderLayers::layer(LAYER), 0.9),
+        ] {
+            a.spawn((
+                MuzzleLight { share },
+                PointLight {
+                    color: Color::linear_rgb(0.7, 0.92, 1.0),
+                    intensity: 0.0,
+                    range: 10.0,
+                    radius: 0.05,
+                    shadow_maps_enabled: false,
+                    ..default()
+                },
+                Transform::from_xyz(0.2, -0.1, -ahead),
+                Visibility::Hidden,
+                layers,
+            ));
+        }
 
         for slot in WeaponSlot::ALL {
             a.spawn((
@@ -354,25 +370,20 @@ pub fn build_view_models(
                         );
                     }
                 }
-                // Muzzle flash: a soft starburst facing the camera, plus a thin side
-                // spike so it still reads when the model is turned. Hidden until a shot.
+                // Muzzle flash: a soft starburst facing the camera, hidden until a shot.
+                // (A side spike in the barrel's plane was tried: under recoil it lay along
+                // the barrel as a white blade.)
                 let o = muzzle_offset(slot);
                 let star = meshes.add(starburst(9, 0.11, 0.035, slot as u64 + 3));
-                let side = meshes.add(starburst(6, 0.09, 0.02, slot as u64 + 11));
-                for (mesh, rot) in [
-                    (star, Quat::IDENTITY),
-                    (side, Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
-                ] {
-                    m.spawn((
-                        FlashMesh(slot),
-                        Mesh3d(mesh),
-                        MeshMaterial3d(flash.clone()),
-                        Transform::from_translation(o).with_rotation(rot),
-                        Visibility::Hidden,
-                        layer.clone(),
-                        NotShadowCaster,
-                    ));
-                }
+                m.spawn((
+                    FlashMesh(slot),
+                    Mesh3d(star),
+                    MeshMaterial3d(flash.clone()),
+                    Transform::from_translation(o),
+                    Visibility::Hidden,
+                    layer.clone(),
+                    NotShadowCaster,
+                ));
             });
         }
     });
@@ -398,8 +409,8 @@ pub fn animate_view_model(
         (Without<WeaponModel>, Without<MuzzleLight>),
     >,
     mut light: Query<
-        (&mut PointLight, &mut Visibility),
-        (With<MuzzleLight>, Without<WeaponModel>, Without<FlashMesh>),
+        (&MuzzleLight, &mut PointLight, &mut Visibility),
+        (Without<WeaponModel>, Without<FlashMesh>),
     >,
     mut leds: Query<(&RoundLed, &mut MeshMaterial3d<StandardMaterial>)>,
     view_mats: Option<Res<ViewMaterials>>,
@@ -480,11 +491,11 @@ pub fn animate_view_model(
         let s = if calm { 0.6 } else { 1.0 } * (0.7 + k * 0.6);
         tf.scale = Vec3::new(s * (1.0 + f.0.index() as f32 * 0.4), s, s);
     }
-    if let Ok((mut pl, mut vis)) = light.single_mut() {
+    for (ml, mut pl, mut vis) in &mut light {
         if anim.flash > 0.0 {
             let w = tune.weapon(anim.flash_slot.unwrap_or(current));
             let scale = if calm { 0.4 } else { 1.0 };
-            pl.intensity = w.flash_intensity * k * scale;
+            pl.intensity = w.flash_intensity * k * scale * ml.share;
             pl.range = w.flash_range;
             *vis = Visibility::Visible;
         } else {
