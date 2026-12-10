@@ -36,6 +36,7 @@ pub fn install(app: &mut App, flags: DebugFlags) {
             (on_enter_sector, drive_capture)
                 .chain()
                 .after(FrameSet::Input)
+                .after(crate::player::SectorEntrySet)
                 .run_if(in_state(AppState::Playing)),
         )
         .add_systems(Update, hold_corruption);
@@ -148,6 +149,9 @@ fn drive_capture(
     let f = clock.frames;
     if flags.scan_at == Some(f) {
         input.scan = true;
+    }
+    if flags.interact_at == Some(f) {
+        input.interact = true;
     }
     if let Some(from) = flags.fire_from {
         let to = flags.fire_to.unwrap_or(u32::MAX);

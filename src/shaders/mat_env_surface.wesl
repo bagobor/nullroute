@@ -23,6 +23,13 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 
+/// Emission of a torn block between flecks (fraction of the magenta colour).
+const TEAR_FLOOR: f32 = 0.06;
+/// Peak emission of a static fleck.
+const TEAR_FLECK_GAIN: f32 = 3.0;
+/// Higher = fewer, smaller flecks.
+const TEAR_FLECK_SHARPNESS: f32 = 6.0;
+
 struct SurfaceParams {
     // rgb accent (linear), w = trace intensity
     accent: vec4<f32>,
@@ -154,7 +161,10 @@ fn fragment(
 
     let accent = surf.accent.rgb * surf.accent.w;
     var emissive = accent * trace + vec3<f32>(white) * mix(vec3<f32>(1.0), surf.accent.rgb, 0.35) * surf.accent.w;
-    emissive = mix(emissive, surf.magenta.rgb * (0.4 + stat * 2.6), torn);
+    // Torn blocks go dark, shot through with sparse bright flecks: a hole in the wall,
+    // not a lamp.
+    let fleck = pow(stat, TEAR_FLECK_SHARPNESS) * TEAR_FLECK_GAIN;
+    emissive = mix(emissive, surf.magenta.rgb * (TEAR_FLOOR + fleck), torn);
     emissive = mix(emissive, accent * edges * 1.5, blink);
     // alpha 0: emission is display-referred and not scaled by camera exposure.
     pbr_input.material.emissive = vec4<f32>(pbr_input.material.emissive.rgb + emissive, 0.0);

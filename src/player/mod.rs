@@ -449,6 +449,11 @@ fn release_cursor(mut q: Query<&mut CursorOptions>) {
     }
 }
 
+/// Where the player is placed on `EnterSector`. Anything that overrides the placement
+/// (debug viewpoints) must run after it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SectorEntrySet;
+
 /// Player movement, look, scan, damage and camera.
 pub struct PlayerPlugin;
 
@@ -466,6 +471,7 @@ impl Plugin for PlayerPlugin {
                 Update,
                 (enter_sector, publish_view)
                     .chain()
+                    .in_set(SectorEntrySet)
                     .run_if(in_state(AppState::Playing)),
             )
             .add_systems(

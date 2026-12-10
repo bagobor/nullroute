@@ -1,6 +1,7 @@
 //! The HUD. It reads true values but shows a separate [`HudDisplay`], so corruption can
 //! make it lie without touching game state.
 
+mod status;
 pub mod widgets;
 
 use crate::common::{CorruptionView, DamageEnemy, DamagePlayer, EnemyKilled, PlayerView, Vitals};
@@ -100,13 +101,18 @@ impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<HudDisplay>()
             .init_resource::<HudRng>()
-            .add_systems(OnEnter(InRun), (reset_display, widgets::spawn_hud))
+            .add_systems(
+                OnEnter(InRun),
+                (reset_display, widgets::spawn_hud, status::spawn_status),
+            )
             .add_systems(
                 Update,
                 (
                     update_display,
                     widgets::refresh_hud,
                     widgets::refresh_hurt_arrow,
+                    status::refresh_status,
+                    status::error_dialogs,
                 )
                     .chain()
                     .run_if(in_state(AppState::Playing)),

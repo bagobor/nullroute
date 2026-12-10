@@ -46,6 +46,11 @@ fn corridor() -> LevelDef {
 /// Builds a headless app with the gameplay plugins, steps until play begins, and enters
 /// the corridor facing +X (east).
 fn app() -> App {
+    app_with(|_| {})
+}
+
+/// Like [`app`], with extra plugins or resources added before play begins.
+fn app_with(extra: impl FnOnce(&mut App)) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -61,6 +66,7 @@ fn app() -> App {
     .add_plugins((ConfigPlugin, StatePlugin, CommonPlugin))
     .add_message::<EnterSector>()
     .add_plugins((PlayerPlugin, WeaponsPlugin, EnemiesPlugin, MenusPlugin));
+    extra(&mut app);
     let tune = app.world().resource::<Tune>().clone();
     app.insert_resource(Run::fresh(&tune, 0));
     let def = corridor();
@@ -264,4 +270,91 @@ fn scan_pulse_costs_cycles_and_tags_enemies_it_sweeps() {
     // The wavefront reaches 6 m in well under a second.
     step(&mut app, 40);
     assert!(tagged(&mut app) > 0.0, "the sweep tagged the worm");
+}
+
+fn press_key(app: &mut App, key: KeyCode) {
+    use bevy::input::ButtonState;
+    use bevy::input::keyboard::{Key, KeyboardInput};
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        app.world_mut().write_message(KeyboardInput {
+            key_code: key,
+            logical_key: Key::Unidentified(bevy::input::keyboard::NativeKey::Unidentified),
+            state,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+    }
+}
+
+#[test]
+fn holding_a_compiling_patch_seals_the_breach_opens_the_gate_and_derezzes_its_spawn() {
+    use nullroute::audio::AmbienceCue;
+    use nullroute::breach::{BreachCensus, BreachPlugin};
+    use nullroute::corruption::{Corruption, CorruptionPlugin};
+    use nullroute::level::SpawnBreach;
+    use nullroute::player::Invulnerable;
+    use nullroute::rules::level_data::BreachDef;
+
+    const COMPILE_SECS: f32 = 4.0;
+    let mut app = app_with(|app| {
+        app.add_message::<SpawnBreach>()
+            .add_message::<AmbienceCue>()
+            .add_plugins((BreachPlugin, CorruptionPlugin));
+    });
+    let tune = app.world().resource::<Tune>().clone();
+    app.insert_resource(Invulnerable(true));
+    app.world_mut().resource_mut::<Run>().breaches_total = 1;
+    let p = player_pos(&mut app);
+    app.world_mut().write_message(SpawnBreach {
+        index: 0,
+        pos: p + Vec3::new(2.0, 0.0, 0.0),
+        def: BreachDef {
+            compile_secs: COMPILE_SECS,
+            elites: vec![],
+        },
+    });
+    step(&mut app, 3);
+    {
+        let census = app.world().resource::<BreachCensus>();
+        assert_eq!(census.open, 1);
+        assert!(census.can_patch, "player 2 m away can deploy");
+        assert!(!app.world().resource::<Run>().gate_open());
+    }
+
+    press_key(&mut app, KeyCode::KeyE);
+    step(&mut app, 2);
+    assert!(app.world().resource::<BreachCensus>().compiling);
+    let before_seal = app.world().resource::<Corruption>().value;
+    assert!(before_seal >= tune.corruption.start);
+
+    // Hold until just before the compile ends: waves have come out of the breach.
+    step(&mut app, ((COMPILE_SECS - 0.5) * 60.0) as usize);
+    let from_breach = |app: &mut App| {
+        app.world_mut()
+            .query::<&Enemy>()
+            .iter(app.world())
+            .filter(|e| matches!(e.origin, SpawnOrigin::Breach(_)) && e.hp.hp > 0.0)
+            .count()
+    };
+    assert!(from_breach(&mut app) > 0, "the compile released a wave");
+    assert_eq!(app.world().resource::<Run>().breaches_sealed, 0);
+
+    step(&mut app, 60);
+    let run = app.world().resource::<Run>();
+    assert_eq!(run.breaches_sealed, 1);
+    assert!(run.gate_open(), "the last seal opens the gate");
+    assert_eq!(app.world().resource::<BreachCensus>().open, 0);
+    let after = app.world().resource::<Corruption>().value;
+    assert!(
+        after < before_seal,
+        "sealing dropped corruption: {before_seal} -> {after}"
+    );
+    step(&mut app, 30);
+    assert_eq!(
+        from_breach(&mut app),
+        0,
+        "the breach's spawn de-rezzed with it"
+    );
 }

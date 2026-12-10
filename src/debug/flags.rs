@@ -24,6 +24,8 @@ pub struct DebugFlags {
     pub frames: u32,
     /// Frame at which to fire a scan pulse.
     pub scan_at: Option<u32>,
+    /// Frame at which to press interact (deploy a patch, read a log).
+    pub interact_at: Option<u32>,
     /// Hold fire from this frame.
     pub fire_from: Option<u32>,
     /// Hold fire until this frame.
@@ -83,6 +85,7 @@ pub fn parse(args: &[String]) -> Result<DebugFlags, String> {
             }
             "--frames" => f.frames = num(a, it.next())?,
             "--scan-at" => f.scan_at = Some(num(a, it.next())?),
+            "--interact-at" => f.interact_at = Some(num(a, it.next())?),
             "--fire-from" => f.fire_from = Some(num(a, it.next())?),
             "--fire-to" => f.fire_to = Some(num(a, it.next())?),
             "--weapon" => {
