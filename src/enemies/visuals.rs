@@ -10,8 +10,10 @@ use std::collections::VecDeque;
 /// Shared meshes and materials for enemy bodies.
 #[derive(Resource, Debug, Clone)]
 pub struct EnemyAssets {
-    /// Body material (corruption magenta).
+    /// Body material while unseen: a faint magenta smoulder.
     pub body: Handle<StandardMaterial>,
+    /// Body material while tagged by a scan: full corruption glow.
+    pub body_lit: Handle<StandardMaterial>,
     /// Darker shell material.
     pub shell: Handle<StandardMaterial>,
     /// Hit-flash material.
@@ -22,11 +24,17 @@ pub struct EnemyAssets {
     pub cone: Handle<Mesh>,
 }
 
+/// Emission of an unseen enemy body relative to a scanned one (3.0): visible up close
+/// in the dark, easy to lose at range.
+const UNSEEN_GLOW: f32 = 0.35;
+
 /// A mesh part of an enemy, remembering its normal material for hit flashes.
 #[derive(Component, Debug, Clone)]
 pub struct EnemyPart {
-    /// Material to restore after a flash.
+    /// Material while unseen.
     pub base: Handle<StandardMaterial>,
+    /// Material while tagged by a scan.
+    pub lit: Handle<StandardMaterial>,
     /// Owning enemy root.
     pub owner: Entity,
 }
@@ -48,6 +56,16 @@ pub fn setup_assets(
     let magenta = crate::level::surface::CORRUPTION_RGB;
     commands.insert_resource(EnemyAssets {
         body: materials.add(StandardMaterial {
+            base_color: Color::linear_rgb(0.05, 0.0, 0.03),
+            emissive: crate::common::glow(
+                magenta.red * UNSEEN_GLOW,
+                magenta.green * UNSEEN_GLOW,
+                magenta.blue * UNSEEN_GLOW,
+            ),
+            perceptual_roughness: 0.7,
+            ..default()
+        }),
+        body_lit: materials.add(StandardMaterial {
             base_color: Color::linear_rgb(0.05, 0.0, 0.03),
             emissive: crate::common::glow(
                 magenta.red * 3.0,
@@ -97,6 +115,7 @@ pub fn attach_body(
                 Transform::from_scale(Vec3::new(0.22, 0.34, 0.22)),
                 EnemyPart {
                     base: assets.body.clone(),
+                    lit: assets.body_lit.clone(),
                     owner: e,
                 },
             ))
@@ -116,6 +135,11 @@ pub fn attach_body(
                     Transform::from_scale(Vec3::splat(s)),
                     EnemyPart {
                         base: mat.clone(),
+                        lit: if *mat == assets.body {
+                            assets.body_lit.clone()
+                        } else {
+                            mat.clone()
+                        },
                         owner: e,
                     },
                 ))
@@ -225,8 +249,16 @@ pub fn hit_flash(
     mut parts: Query<(&EnemyPart, &mut MeshMaterial3d<StandardMaterial>)>,
 ) {
     for (part, mut mat) in &mut parts {
-        let flashing = enemies.get(part.owner).is_ok_and(|e| e.flash > 0.0);
-        let want = if flashing { &assets.flash } else { &part.base };
+        let Ok(e) = enemies.get(part.owner) else {
+            continue;
+        };
+        let want = if e.flash > 0.0 {
+            &assets.flash
+        } else if e.tagged > 0.0 {
+            &part.lit
+        } else {
+            &part.base
+        };
         if mat.0 != *want {
             mat.0 = want.clone();
         }

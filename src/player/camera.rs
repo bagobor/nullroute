@@ -7,7 +7,7 @@ use crate::config::{Settings, Tune};
 use crate::state::FrameSet;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{Exposure, Hdr};
-use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::light::NotShadowCaster;
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
@@ -61,6 +61,8 @@ pub fn spawn_rig(p: &mut ChildSpawnerCommands, eye: f32, tune: &Tune) {
             },
             Hdr,
             Tonemapping::None,
+            // Dither happens once, in the view camera's tonemapping.
+            DebandDither::Disabled,
             Exposure::INDOOR,
             Projection::from(PerspectiveProjection {
                 fov: vertical_fov(tune.player.fov_deg),
@@ -80,6 +82,18 @@ pub fn spawn_rig(p: &mut ChildSpawnerCommands, eye: f32, tune: &Tune) {
             },
             SpatialListener::new(0.3),
             RenderLayers::layer(crate::common::WORLD_LAYER),
+        ));
+        e.spawn((
+            SuitLamp,
+            PointLight {
+                color: Color::linear_rgb(0.8, 0.9, 1.0),
+                intensity: tune.player.lamp_intensity,
+                range: tune.player.lamp_range,
+                radius: 0.3,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::from_xyz(0.15, -0.25, 0.0),
         ));
         e.spawn((
             ViewCamera,
@@ -196,8 +210,50 @@ fn apply_camera(
 /// Camera shake, recoil, bob and FOV kick.
 pub struct CameraPlugin;
 
+/// The player's dim suit lamp.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct SuitLamp;
+
+/// Fog density follows the sector file and thickens with corruption; the lamp follows
+/// tuning (hot reload).
+fn atmosphere(
+    tune: Res<Tune>,
+    sector: Option<Res<crate::level::CurrentSector>>,
+    corruption: Res<crate::common::CorruptionView>,
+    mut fogs: Query<&mut DistanceFog, With<WorldCamera>>,
+    mut lamps: Query<&mut PointLight, With<SuitLamp>>,
+) {
+    let base = sector.as_ref().map_or(0.07, |s| s.def.meta.fog_density);
+    let accent = sector.as_ref().map_or(Vec3::ZERO, |s| {
+        let a = s.def.meta.accent;
+        Vec3::new(a.0, a.1, a.2)
+    });
+    let thick = 1.0 + corruption.symptoms.glitch * FOG_CORRUPTION_GAIN;
+    for mut fog in &mut fogs {
+        fog.falloff = FogFalloff::Exponential {
+            density: base * thick,
+        };
+        // Fog is almost black, with a breath of the sector accent.
+        let c = accent * FOG_ACCENT;
+        fog.color = Color::linear_rgb(c.x, c.y, c.z);
+    }
+    for mut l in &mut lamps {
+        l.intensity = tune.player.lamp_intensity;
+        l.range = tune.player.lamp_range;
+    }
+}
+
+/// How much thicker the fog gets at full corruption glitch.
+const FOG_CORRUPTION_GAIN: f32 = 0.6;
+/// Fraction of the sector accent mixed into the fog colour.
+const FOG_ACCENT: f32 = 0.004;
+
 impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            Update,
+            atmosphere.run_if(in_state(crate::state::AppState::Playing)),
+        );
         app.add_systems(
             Update,
             (read_fx_messages, apply_camera)

@@ -108,6 +108,10 @@ pub struct PlayerTuning {
     pub fov_deg: f32,
     /// Interaction reach (m).
     pub interact_range: f32,
+    /// Suit lamp brightness (lumens): just enough to read the floor near you.
+    pub lamp_intensity: f32,
+    /// Suit lamp reach (m).
+    pub lamp_range: f32,
 }
 
 /// The cycles pool shared by scan pulse and weapons.

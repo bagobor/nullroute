@@ -93,6 +93,21 @@ fn player_pos(app: &mut App) -> Vec3 {
     q.single(app.world()).expect("one player").translation
 }
 
+/// A real press-and-release through input messages, so `just_pressed` is seen by the
+/// game's input system (setting `ButtonInput` directly is cleared in `PreUpdate`).
+fn click(app: &mut App, button: MouseButton) {
+    use bevy::input::ButtonState;
+    use bevy::input::mouse::MouseButtonInput;
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        app.world_mut().write_message(MouseButtonInput {
+            button,
+            state,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+    }
+}
+
 fn step(app: &mut App, frames: usize) {
     for _ in 0..frames {
         app.update();
@@ -211,4 +226,42 @@ fn draining_integrity_kills_the_player_and_retry_restores_play() {
         app.world().resource::<Vitals>().integrity.hp,
         checkpoint.integrity
     );
+}
+
+#[test]
+fn scan_pulse_costs_cycles_and_tags_enemies_it_sweeps() {
+    let mut app = app();
+    let tune = app.world().resource::<Tune>().clone();
+    let p = player_pos(&mut app);
+    app.world_mut().write_message(SpawnEnemy {
+        kind: EnemyKind::Worm,
+        pos: p + Vec3::new(6.0, 0.0, 0.0),
+        as_terminal: false,
+        origin: SpawnOrigin::Placed,
+    });
+    step(&mut app, 2);
+    let tagged = |app: &mut App| {
+        app.world_mut()
+            .query::<&Enemy>()
+            .single(app.world())
+            .expect("one enemy")
+            .tagged
+    };
+    assert_eq!(tagged(&mut app), 0.0, "unseen before the scan");
+    let before = app.world().resource::<Vitals>().cycles.cycles;
+
+    click(&mut app, MouseButton::Right);
+    // Input latches in Update; the fixed step that consumes it runs next frame.
+    step(&mut app, 2);
+    let after = app.world().resource::<Vitals>().cycles.cycles;
+    assert!(
+        (before - after - tune.scan.cost).abs() < 0.5,
+        "scan spent {} cycles, cost is {}",
+        before - after,
+        tune.scan.cost
+    );
+
+    // The wavefront reaches 6 m in well under a second.
+    step(&mut app, 40);
+    assert!(tagged(&mut app) > 0.0, "the sweep tagged the worm");
 }

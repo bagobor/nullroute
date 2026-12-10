@@ -39,6 +39,8 @@ pub struct Enemy {
     pub age: f32,
     /// Melee cooldown.
     pub cooldown: f32,
+    /// Seconds it stays lit after a scan pulse swept it (its position is known).
+    pub tagged: f32,
 }
 
 /// The per-kind state machine.
@@ -96,6 +98,7 @@ fn spawn_enemies(
                     voice: rng.0.range(0.5, 3.0),
                     age: 0.0,
                     cooldown: 0.0,
+                    tagged: 0.0,
                 },
                 brain,
                 Hittable {
@@ -150,6 +153,7 @@ fn think(
     swarm: Res<Swarm>,
     zones: Query<(&Transform, &SlowZone)>,
     mut q: Query<(&mut Enemy, &mut Brain, &mut SimPos)>,
+    scan: Res<crate::common::ScanField>,
     mut rng: ResMut<EnemyRng>,
     mut hurt: MessageWriter<DamagePlayer>,
     mut sfx: MessageWriter<PlaySfx>,
@@ -178,6 +182,10 @@ fn think(
         enemy.stagger = (enemy.stagger - dt).max(0.0);
         enemy.flash = (enemy.flash - dt).max(0.0);
         enemy.cooldown = (enemy.cooldown - dt).max(0.0);
+        enemy.tagged = (enemy.tagged - dt).max(0.0);
+        if scan.reveals(sim.cur) {
+            enemy.tagged = tune.scan.tag_time;
+        }
         let stats = tune.enemy(enemy.kind).clone();
         let pos = Vec2::new(sim.cur.x, sim.cur.z);
         let dist = pos.distance(player);
