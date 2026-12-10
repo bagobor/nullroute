@@ -173,3 +173,8 @@ $RECYCLE.BIN/
 # the project root. Anchored so a reports/ folder elsewhere stays tracked.
 /reports/
 /test-results/
+
+# === Rust / Cargo ===
+/target/
+# Debug captures written by --screenshot (retained evidence lives in production/qa/evidence/)
+/captures/

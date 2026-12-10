@@ -1,0 +1,29 @@
+// Stage-1 grey box: one room, a corridor, a door, a vent and a few worms.
+(
+    name: "GREYBOX // TEST NODE",
+    subtitle: "movement and combat feel",
+    accent: (1.0, 0.55, 0.15),
+    ceiling: 3.2,
+    fog_density: 0.07,
+    drone: (base_hz: 45.0, color: 0.3),
+    viewpoints: [
+        (name: "start", at: (11.5, 11.5), yaw: 0.0, pitch: 0.0),
+        (name: "room", at: (6.5, 9.0), yaw: -20.0, pitch: 2.0),
+    ],
+    map: [
+        "####################",
+        "#..................#",
+        "#..==..==....w..w..#",
+        "#..................#",
+        "#..==..==..H...H...#",
+        "#..............w...#",
+        "######D######...####",
+        "     #.#    #...#   ",
+        "     #.#    #.v.#   ",
+        "     #.#    #####   ",
+        "######.#########    ",
+        "#..........P...#    ",
+        "#..............#    ",
+        "################    ",
+    ],
+)
