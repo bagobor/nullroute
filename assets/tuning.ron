@@ -146,6 +146,9 @@
         floor_warn: 1.1,
         charge_time: 1.4,
         radius: 1.6,
+        teleport_range: (7.0, 14.0),
+        drift_speed: 2.5,
+        death_time: 3.0,
     ),
 
     breach: (

@@ -509,7 +509,7 @@ fn draw(
                             top: px(0.0),
                             ..default()
                         },
-                        text("", 13.0, Color::srgba(0.72, 0.93, 1.0, 0.045)),
+                        text("", 13.0, Color::srgba(0.72, 0.93, 1.0, 0.03)),
                     ));
                 }
                 let size = if screen == Screen::Title { 72.0 } else { 44.0 };

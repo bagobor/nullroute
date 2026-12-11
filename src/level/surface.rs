@@ -52,7 +52,18 @@ pub type SurfaceMaterial = ExtendedMaterial<StandardMaterial, SurfaceExt>;
 /// One material per surface class for the current sector.
 #[derive(Resource, Debug, Default)]
 pub struct SurfaceMaterials {
-    handles: Vec<(Surface, Handle<SurfaceMaterial>)>,
+    handles: Vec<(Surface, Handle<SurfaceMaterial>, f32)>,
+}
+
+/// Scales every surface's accent traces (1 = the sector's own level). The boss arena
+/// dims them when its lights die.
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct TraceLevel(pub f32);
+
+impl Default for TraceLevel {
+    fn default() -> Self {
+        Self(1.0)
+    }
 }
 
 impl SurfaceMaterials {
@@ -60,8 +71,8 @@ impl SurfaceMaterials {
     pub fn get(&self, s: Surface) -> Handle<SurfaceMaterial> {
         self.handles
             .iter()
-            .find(|(k, _)| *k == s)
-            .map(|(_, h)| h.clone())
+            .find(|(k, ..)| *k == s)
+            .map(|(_, h, _)| h.clone())
             .unwrap_or_default()
     }
 
@@ -104,7 +115,8 @@ impl SurfaceMaterials {
                     },
                 },
             };
-            self.handles.push((surface, assets.add(mat)));
+            self.handles
+                .push((surface, assets.add(mat), intensity * 2.2));
         }
     }
 }
@@ -116,13 +128,15 @@ fn update_surfaces(
     corruption: Res<CorruptionView>,
     settings: Res<Settings>,
     surfaces: Res<SurfaceMaterials>,
+    traces: Res<TraceLevel>,
     mut assets: ResMut<Assets<SurfaceMaterial>>,
 ) {
     let t = time.elapsed_secs_wrapped();
     let s = corruption.symptoms;
-    for (_, h) in &surfaces.handles {
+    for (_, h, trace) in &surfaces.handles {
         if let Some(mut m) = assets.get_mut(h) {
             let p = &mut m.extension.params;
+            p.accent.w = trace * traces.0;
             p.scan = scan.origin.extend(scan.radius);
             p.scan2.x = scan.strength;
             p.scan2.y = scan.age;
@@ -139,6 +153,7 @@ impl Plugin for SurfacePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(MaterialPlugin::<SurfaceMaterial>::default())
             .init_resource::<SurfaceMaterials>()
+            .init_resource::<TraceLevel>()
             .add_systems(PostUpdate, update_surfaces);
     }
 }

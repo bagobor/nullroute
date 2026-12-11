@@ -335,6 +335,12 @@ pub struct BossTuning {
     pub charge_time: f32,
     /// Boss hit sphere radius (m).
     pub radius: f32,
+    /// Phase 2: teleport destinations lie this far from the player (m, min and max).
+    pub teleport_range: (f32, f32),
+    /// Phases 1 and 3: speed the boss drifts back to the centre at (m/s).
+    pub drift_speed: f32,
+    /// Seconds the death sequence lasts before the run is won.
+    pub death_time: f32,
 }
 
 /// Breaches and the patch minigame.

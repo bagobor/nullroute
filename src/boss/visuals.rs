@@ -33,6 +33,10 @@ const QUAD_HALF: f32 = 11.0;
 const RING_PILLARS: usize = 72;
 /// Height of the ring's light wall (m).
 const RING_HEIGHT: f32 = 2.4;
+/// Accent trace level per phase: lit, lights dead, payload glow.
+const TRACES: [f32; 3] = [1.0, 0.16, 0.5];
+/// How fast the traces follow the phase (per second).
+const TRACE_RATE: f32 = 1.5;
 /// Warning flicker rate of a corrupting quadrant (Hz).
 const WARN_HZ: f32 = 7.0;
 
@@ -362,10 +366,22 @@ pub(super) fn animate_arena(
     >,
     mut pillars: Query<(&RingPillar, &mut Transform, &mut Visibility), Without<FloorQuad>>,
     centre: Query<&ArenaCentre>,
+    mut traces: ResMut<crate::level::surface::TraceLevel>,
 ) {
     let t = time.elapsed_secs();
     let b = boss.single().ok();
     let phase = b.map(|b| b.mind.phase);
+    let want = match b {
+        Some(b) if b.dying.is_some() => 1.0,
+        Some(b) => TRACES[phase_index(b.mind.phase)],
+        None => 1.0,
+    };
+    if centre.is_empty() {
+        traces.0 = 1.0;
+    } else {
+        let step = TRACE_RATE * time.delta_secs();
+        traces.0 += (want - traces.0).clamp(-step, step);
+    }
     // Lights: on in phase one, dying out over the transition into phase two.
     let lit = match b {
         Some(_) if phase == Some(Phase::Signature) => 1.0,

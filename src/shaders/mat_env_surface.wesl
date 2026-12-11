@@ -119,10 +119,12 @@ fn fragment(
         edges = g;
         trace = g * 0.02 + strip * 0.35;
     } else if (kind == 3) {
-        // Rack: glowing top edge, slot lines on the sides.
-        let top = band(wp.y, 1.08, 0.02);
-        let slots = grid_line(wp.y * 4.0, 0.02) * step(wp.y, 1.0) * step(0.1, wp.y);
+        // Rack: glowing rim just under the top edge, slot lines on the sides. The rim is
+        // masked to the vertical faces: the flat top sits at the same height and would
+        // otherwise glow as one solid slab (and blow out under the scan).
         let side = 1.0 - abs(n.y);
+        let top = band(wp.y, 1.08, 0.02) * side;
+        let slots = grid_line(wp.y * 4.0, 0.02) * step(wp.y, 1.0) * step(0.1, wp.y);
         edges = top + slots * side;
         trace = top * 0.8 + slots * side * 0.08;
     } else {

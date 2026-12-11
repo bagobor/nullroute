@@ -16,6 +16,9 @@ use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::ui::IsDefaultUiCamera;
 
+/// A bench frame slower than this is logged as a hitch (s).
+const HITCH: f32 = 0.025;
+
 /// Offscreen capture size.
 const CAPTURE_SIZE: (u32, u32) = (1920, 1080);
 
@@ -41,8 +44,25 @@ pub fn install(app: &mut App, flags: DebugFlags) {
     if flags != DebugFlags::default() {
         info!("debug flags: {flags:?}");
     }
-    if flags.screenshot.is_some() {
+    // Captures and benchmarks render offscreen at 1920x1080: the same pixels whether or
+    // not the screen is locked, and the bench measures the 1080p target.
+    if flags.screenshot.is_some() || flags.bench.is_some() {
         app.add_systems(PreStartup, setup_offscreen);
+    }
+    if flags.screenshot.is_some() {
+        // Offscreen frames are not paced by the display, so each one advances exactly
+        // 1/60 s: `--frames N` always means N/60 s of game time, at any render speed.
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1.0 / 60.0),
+        ));
+    }
+    if flags.bench.is_some() {
+        // Unfocused windows (e.g. behind a lock screen) are otherwise paced at 60 Hz.
+        app.insert_resource(bevy::winit::WinitSettings {
+            focused_mode: bevy::winit::UpdateMode::Continuous,
+            unfocused_mode: bevy::winit::UpdateMode::Continuous,
+        })
+        .add_systems(Startup, uncap);
     }
     app.insert_resource(flags)
         .init_resource::<DebugClock>()
@@ -64,6 +84,13 @@ pub fn install(app: &mut App, flags: DebugFlags) {
             Update,
             retarget_cameras.run_if(resource_exists::<Offscreen>),
         );
+}
+
+/// The bench measures frame cost, not the display's refresh: vsync off.
+fn uncap(mut windows: Query<&mut Window>) {
+    for mut w in &mut windows {
+        w.present_mode = bevy::window::PresentMode::AutoNoVsync;
+    }
 }
 
 fn setup_offscreen(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
@@ -151,6 +178,7 @@ fn boss_hp(
 /// Saves the capture image after the requested frame, then exits.
 fn take_screenshot(
     mut commands: Commands,
+    clocks: (Res<Time<Real>>, Res<Time<Virtual>>),
     flags: Res<DebugFlags>,
     target: Res<Offscreen>,
     mut clock: ResMut<DebugClock>,
@@ -167,6 +195,12 @@ fn take_screenshot(
     };
     if f >= flags.frames && !clock.shot_requested {
         clock.shot_requested = true;
+        info!(
+            "capture at frame {f}: real {:.1} s, game {:.1} s (speed {:.2})",
+            clocks.0.elapsed_secs(),
+            clocks.1.elapsed_secs(),
+            clocks.1.relative_speed()
+        );
         if let Some(dir) = std::path::Path::new(path).parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -318,6 +352,9 @@ fn drive_capture(
         const WARMUP: u32 = 120;
         if f > WARMUP {
             clock.bench.push(time.delta_secs() * 1000.0);
+        }
+        if time.delta_secs() > HITCH {
+            warn!("hitch: frame {f} took {:.1} ms", time.delta_secs() * 1000.0);
         }
         if f > WARMUP + n {
             let mut v = clock.bench.clone();

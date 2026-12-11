@@ -24,20 +24,14 @@ use bevy::prelude::*;
 
 /// Height the boss floats at (m).
 pub const HOVER: f32 = 2.4;
-/// Seconds the death lasts (explosions) before the run is won.
-const DEATH_TIME: f32 = 3.0;
 /// Seconds between explosions while it dies.
 const DEATH_POP: f32 = 0.22;
 /// Seconds of quiet between the boss dying and the victory screen.
 const VICTORY_DELAY: f32 = 1.5;
-/// Teleport destinations: this far from the player (m)…
-const TELEPORT_RANGE: (f32, f32) = (7.0, 14.0);
-/// …and at least this far from the arena centre's edge of play (cells from walls).
+/// Teleport destinations keep this many clear cells around them.
 const TELEPORT_WALL_CLEARANCE: i32 = 2;
 /// A charge stops when it covers less than this fraction of its step (it hit a wall).
 const CHARGE_BLOCKED: f32 = 0.4;
-/// The boss drifts back to the centre at this speed when not charging (m/s).
-const DRIFT_SPEED: f32 = 2.5;
 /// A volley leaves the boss from this far out (m), so bolts do not start inside it.
 const VOLLEY_MUZZLE: f32 = 1.4;
 /// Hit-flash time (s).
@@ -142,7 +136,7 @@ fn spawn_boss(
 }
 
 /// Picks a teleport destination: open floor at range from the player, clear of walls.
-fn teleport_spot(grid: &Grid, player: Vec2, rng: &mut Rng) -> Option<Vec2> {
+fn teleport_spot(grid: &Grid, player: Vec2, range: (f32, f32), rng: &mut Rng) -> Option<Vec2> {
     let mut spots = Vec::new();
     let c = TELEPORT_WALL_CLEARANCE;
     for y in 0..grid.h {
@@ -155,7 +149,7 @@ fn teleport_spot(grid: &Grid, player: Vec2, rng: &mut Rng) -> Option<Vec2> {
             }
             let p = Grid::center(cell);
             let d = p.distance(player);
-            if d >= TELEPORT_RANGE.0 && d <= TELEPORT_RANGE.1 {
+            if d >= range.0 && d <= range.1 {
                 spots.push(p);
             }
         }
@@ -274,7 +268,7 @@ fn think(
                     }
                 }
                 Act::Teleport => {
-                    if let Some(p) = teleport_spot(&grid.0, player, &mut rng.0) {
+                    if let Some(p) = teleport_spot(&grid.0, player, t.teleport_range, &mut rng.0) {
                         sfx.write(PlaySfx::at(Sfx::Teleport, sim.cur));
                         let to = Vec3::new(p.x, HOVER, p.y);
                         sim.cur = to;
@@ -327,7 +321,7 @@ fn think(
                 if boss.mind.phase != Phase::Escalation {
                     let centre = Vec2::new(boss.centre.x, boss.centre.z);
                     let to = centre - here;
-                    let step = to.clamp_length_max(DRIFT_SPEED * dt);
+                    let step = to.clamp_length_max(t.drift_speed * dt);
                     let next = grid.0.move_circle(here, step, radius);
                     sim.cur = Vec3::new(next.x, HOVER, next.y);
                 }
@@ -345,6 +339,7 @@ fn think(
 /// Applies hits to the boss and starts its death.
 #[allow(clippy::too_many_arguments)]
 fn take_damage(
+    tune: Res<Tune>,
     mut msgs: MessageReader<DamageEnemy>,
     mut q: Query<(Entity, &mut ZeroDay, &SimPos)>,
     mut impacts: MessageWriter<Impact>,
@@ -369,7 +364,7 @@ fn take_damage(
             }
             boss.flash = FLASH_TIME;
             if boss.hp.damage(m.amount) == DamageOutcome::Killed {
-                boss.dying = Some(DEATH_TIME);
+                boss.dying = Some(tune.boss.death_time);
                 sfx.write(PlaySfx::ui(Sfx::BossPhase).pitch(0.5));
                 sfx.write(PlaySfx::at(Sfx::BossRoar, sim.cur).pitch(0.7).gain(1.4));
                 trauma.write(Trauma(1.0));
@@ -383,6 +378,7 @@ fn take_damage(
 #[allow(clippy::too_many_arguments)]
 fn die(
     mut commands: Commands,
+    tune: Res<Tune>,
     time: Res<Time>,
     mut rng: ResMut<BossRng>,
     mut run: ResMut<Run>,
@@ -396,7 +392,7 @@ fn die(
     let dt = time.delta_secs();
     for (e, mut boss, sim) in &mut q {
         let Some(left) = boss.dying else { continue };
-        if left >= DEATH_TIME {
+        if left >= tune.boss.death_time {
             // Everything it summoned goes with it.
             for enemy in &enemies {
                 purge.write(DamageEnemy {
@@ -476,6 +472,7 @@ pub struct BossPlugin;
 impl Plugin for BossPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BossView>()
+            .init_resource::<crate::level::surface::TraceLevel>()
             .init_resource::<BossRng>()
             .add_message::<AmbienceCue>()
             .add_systems(Startup, visuals::setup)
