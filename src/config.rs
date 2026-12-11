@@ -10,8 +10,9 @@ use std::time::SystemTime;
 #[derive(Resource, Debug, Clone, Deref, DerefMut)]
 pub struct Tune(pub Tuning);
 
-/// Player settings (menu-adjustable).
-#[derive(Resource, Debug, Clone, PartialEq)]
+/// Player settings (menu-adjustable, saved between runs).
+#[derive(Resource, Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Settings {
     /// Multiplier on the tuned mouse sensitivity.
     pub sensitivity: f32,
@@ -27,6 +28,94 @@ impl Default for Settings {
             sensitivity: 1.0,
             volume: 0.8,
             reduce_effects: false,
+        }
+    }
+}
+
+/// Sensitivity multiplier range and step.
+pub const SENSITIVITY_RANGE: (f32, f32) = (0.2, 3.0);
+/// Step for menu adjustments of sensitivity and volume.
+pub const SETTINGS_STEP: f32 = 0.1;
+
+impl Settings {
+    /// Clamps every value into its range (a hand-edited file may hold anything).
+    pub fn clamped(mut self) -> Self {
+        self.sensitivity = self
+            .sensitivity
+            .clamp(SENSITIVITY_RANGE.0, SENSITIVITY_RANGE.1);
+        self.volume = self.volume.clamp(0.0, 1.0);
+        if !self.sensitivity.is_finite() {
+            self.sensitivity = 1.0;
+        }
+        if !self.volume.is_finite() {
+            self.volume = 0.8;
+        }
+        self
+    }
+
+    /// Parses saved settings; anything unreadable falls back to the defaults.
+    pub fn from_ron(text: &str) -> Self {
+        ron::from_str::<Settings>(text)
+            .map(Settings::clamped)
+            .unwrap_or_default()
+    }
+
+    /// Serialises the settings for saving.
+    pub fn to_ron(&self) -> String {
+        ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default()).unwrap_or_default()
+    }
+
+    /// Moves sensitivity by `steps` menu steps, within range.
+    pub fn nudge_sensitivity(&mut self, steps: f32) {
+        self.sensitivity = ((self.sensitivity + steps * SETTINGS_STEP) * 10.0).round() / 10.0;
+        *self = self.clone().clamped();
+    }
+
+    /// Moves volume by `steps` menu steps, within 0..1.
+    pub fn nudge_volume(&mut self, steps: f32) {
+        self.volume = ((self.volume + steps * SETTINGS_STEP) * 10.0).round() / 10.0;
+        *self = self.clone().clamped();
+    }
+}
+
+/// Where settings are saved: the platform's per-user config folder.
+fn settings_path() -> Option<PathBuf> {
+    let base = if cfg!(target_os = "windows") {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"))
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    };
+    base.map(|b| b.join("nullroute").join("settings.ron"))
+}
+
+fn load_settings() -> Settings {
+    settings_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| Settings::from_ron(&t))
+        .unwrap_or_default()
+}
+
+/// Where the player's settings live on disk. Present only in the real game, so tests
+/// and headless runs never write the player's files.
+#[derive(Resource, Debug, Clone)]
+pub struct SettingsStore {
+    path: PathBuf,
+}
+
+impl SettingsStore {
+    /// Writes `settings`; failures are logged, never fatal.
+    pub fn save(&self, settings: &Settings) {
+        let result = self
+            .path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&self.path, settings.to_ron()));
+        if let Err(e) = result {
+            warn!("cannot save settings to {}: {e}", self.path.display());
         }
     }
 }
@@ -100,5 +189,18 @@ impl Plugin for ConfigPlugin {
             .insert_resource(source)
             .init_resource::<Settings>()
             .add_systems(Update, hot_reload);
+    }
+}
+
+/// Loads the player's saved settings and provides the [`SettingsStore`] the menus save to. Separate from
+/// [`ConfigPlugin`] so headless tests never touch the user's files.
+pub struct SettingsFilePlugin;
+
+impl Plugin for SettingsFilePlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(load_settings());
+        if let Some(path) = settings_path() {
+            app.insert_resource(SettingsStore { path });
+        }
     }
 }

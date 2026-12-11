@@ -9,9 +9,10 @@ use bevy::state::app::StatesPlugin;
 use bevy::time::TimeUpdateStrategy;
 use nullroute::common::{CommonPlugin, LevelGrid, SpawnEnemy, SpawnOrigin, Vitals};
 use nullroute::config::{ConfigPlugin, Tune};
+use nullroute::debug::DebugFlags;
 use nullroute::enemies::{EnemiesPlugin, Enemy};
 use nullroute::level::{EnterSector, Run};
-use nullroute::menus::MenusPlugin;
+use nullroute::menus::{Item, Menu, MenuCommand, MenusPlugin};
 use nullroute::player::{Look, Player, PlayerPlugin};
 use nullroute::rules::grid::{CELL, Grid};
 use nullroute::rules::level_data::LevelDef;
@@ -94,9 +95,14 @@ fn app_with(extra: impl FnOnce(&mut App)) -> App {
     extra(&mut app);
     let tune = app.world().resource::<Tune>().clone();
     app.insert_resource(Run::fresh(&tune, 0));
+    // As `--sector 0` does: skip the title screen straight into play.
+    app.insert_resource(DebugFlags {
+        sector: Some(0),
+        ..default()
+    });
     let def = corridor();
     app.insert_resource(LevelGrid(def.build_grid()));
-    // Title -> Playing (the menu skips straight in when no menu UI is present).
+    // Title -> Playing.
     for _ in 0..3 {
         app.update();
     }
@@ -223,19 +229,25 @@ fn draining_integrity_kills_the_player_and_retry_restores_play() {
         AppState::Dead
     );
 
-    // The death screen retries after a short beat, with integrity topped up. Step one
-    // frame at a time and stop on the transition: without a level plugin nothing would
-    // restore vitals, so the player would die again on the next fixed step.
+    // The death screen waits for the player: nothing happens on its own, and a held
+    // confirm during the first beat is ignored.
+    app.world_mut().write_message(MenuCommand::Confirm);
+    step(&mut app, 90);
+    assert_eq!(
+        *app.world().resource::<State<AppState>>().get(),
+        AppState::Dead,
+        "no retry without the player's choice, and none during the grace beat"
+    );
+    assert_eq!(app.world().resource::<Menu>().current(), Some(Item::Retry));
+    // RECONNECT. Step one frame at a time: without a level plugin nothing would restore
+    // vitals, so the player would die again on the next fixed step.
+    app.world_mut().write_message(MenuCommand::Confirm);
     let mut frames = 0;
     while *app.world().resource::<State<AppState>>().get() == AppState::Dead {
         app.update();
         frames += 1;
-        assert!(frames < 300, "retry never happened");
+        assert!(frames < 5, "retry never happened");
     }
-    assert!(
-        frames >= 60,
-        "the death beat lasts at least a second ({frames} frames)"
-    );
     let run = app.world().resource::<Run>();
     assert_eq!(run.deaths, 1);
     let checkpoint = run.checkpoint.clone();
@@ -703,4 +715,123 @@ fn pressing_e_at_a_log_terminal_opens_it_and_records_it_and_e_closes_it() {
     press_key(&mut app, KeyCode::KeyE);
     step(&mut app, 3);
     assert_eq!(app.world().resource::<OpenLog>().index, None);
+}
+
+#[test]
+fn the_zero_day_is_shielded_between_phases_and_its_death_wins_the_run() {
+    use nullroute::boss::{BossPlugin, ZeroDay};
+    use nullroute::common::DamageEnemy;
+    use nullroute::level::SpawnBoss;
+
+    let mut app = app_with(|app| {
+        app.add_message::<SpawnBoss>().add_plugins(BossPlugin);
+    });
+    let tune = app.world().resource::<Tune>().clone();
+    app.insert_resource(nullroute::player::Invulnerable(true));
+    let p = player_pos(&mut app);
+    app.world_mut().write_message(SpawnBoss {
+        pos: p + Vec3::new(12.0, 0.0, 0.0),
+    });
+    step(&mut app, 3);
+    let mut q = app.world_mut().query_filtered::<Entity, With<ZeroDay>>();
+    let boss = q.single(app.world()).expect("the boss spawned");
+    let hp = |app: &App| app.world().get::<ZeroDay>(boss).map(|b| b.hp.hp);
+    let hit = |app: &mut App, amount: f32| {
+        app.world_mut().write_message(DamageEnemy {
+            target: boss,
+            amount,
+            point: p,
+            dir: Vec3::X,
+            knockback: 0.0,
+        });
+        step(app, 2);
+    };
+
+    // Down past the first threshold: it roars and shields.
+    hit(&mut app, tune.boss.hp * 0.5);
+    step(&mut app, 2);
+    let after = hp(&app).expect("alive");
+    assert!(
+        app.world()
+            .get::<ZeroDay>(boss)
+            .unwrap()
+            .mind
+            .invulnerable(),
+        "shielded during the phase change"
+    );
+    hit(&mut app, 100.0);
+    assert_eq!(hp(&app), Some(after), "a shielded hit does nothing");
+
+    // After the transition it can be hurt again, and killed.
+    step(&mut app, (tune.boss.transition_time * 60.0) as usize + 10);
+    hit(&mut app, 100.0);
+    assert!(hp(&app).unwrap() < after, "hurt again after the transition");
+    hit(&mut app, f32::MAX);
+    assert!(app.world().get::<ZeroDay>(boss).unwrap().dying.is_some());
+    step(&mut app, 60 * 6);
+    assert!(app.world().resource::<Run>().boss_defeated);
+    assert_eq!(
+        *app.world().resource::<State<AppState>>().get(),
+        AppState::Victory
+    );
+}
+
+#[test]
+fn pause_menu_resumes_restarts_and_quits_to_title() {
+    use nullroute::level::RestartSector;
+    let mut app = app();
+    let state = |app: &App| *app.world().resource::<State<AppState>>().get();
+    let send = |app: &mut App, c: MenuCommand| {
+        app.world_mut().write_message(c);
+        step(app, 2);
+    };
+    // (ESC in play does this; key presses cannot be injected past the input plugin.)
+    app.world_mut()
+        .resource_mut::<NextState<AppState>>()
+        .set(AppState::Paused);
+    step(&mut app, 2);
+    assert_eq!(state(&app), AppState::Paused);
+    assert_eq!(app.world().resource::<Menu>().current(), Some(Item::Resume));
+
+    // ESC (back) resumes.
+    send(&mut app, MenuCommand::Back);
+    assert_eq!(state(&app), AppState::Playing);
+
+    // RESTART SECTOR asks the level to rebuild and resumes play.
+    app.world_mut()
+        .resource_mut::<NextState<AppState>>()
+        .set(AppState::Paused);
+    step(&mut app, 2);
+    send(&mut app, MenuCommand::Down);
+    assert_eq!(
+        app.world().resource::<Menu>().current(),
+        Some(Item::Restart)
+    );
+    send(&mut app, MenuCommand::Confirm);
+    assert_eq!(state(&app), AppState::Playing);
+    let restarts = app.world().resource::<Messages<RestartSector>>();
+    assert!(!restarts.is_empty(), "a restart was requested");
+
+    // Settings and back, then QUIT TO TITLE ends the run and shows the title.
+    app.world_mut()
+        .resource_mut::<NextState<AppState>>()
+        .set(AppState::Paused);
+    step(&mut app, 2);
+    send(&mut app, MenuCommand::Hover(2));
+    send(&mut app, MenuCommand::Confirm);
+    assert_eq!(
+        app.world().resource::<Menu>().current(),
+        Some(Item::Sensitivity)
+    );
+    send(&mut app, MenuCommand::Back);
+    assert_eq!(
+        app.world().resource::<Menu>().current(),
+        Some(Item::Settings)
+    );
+    send(&mut app, MenuCommand::Down);
+    send(&mut app, MenuCommand::Confirm);
+    assert_eq!(state(&app), AppState::Title);
+    assert_eq!(app.world().resource::<Menu>().current(), Some(Item::Begin));
+    let mut players = app.world_mut().query_filtered::<Entity, With<Player>>();
+    assert_eq!(players.iter(app.world()).count(), 0, "the run is torn down");
 }

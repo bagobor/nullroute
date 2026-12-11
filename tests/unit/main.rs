@@ -2,12 +2,14 @@
 //! fixtures). Run with `cargo test --test unit`.
 
 mod ai;
+mod boss;
 mod combat;
 mod encounters;
 mod flags;
 mod grid;
 mod level;
 mod pickups;
+mod settings;
 mod systems;
 
 use nullroute::rules::tuning::Tuning;

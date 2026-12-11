@@ -130,6 +130,12 @@ fn ambush(
         }
         out.2.write(PlaySfx::ui(Sfx::Stinger));
         out.3.write(Trauma(AMBUSH_TRAUMA));
+        info!(
+            "ambush {i}: {} worms from {} vents, {} behind",
+            if mouths.is_empty() { 0 } else { meta.worms },
+            mouths.len(),
+            meta.extra.len()
+        );
     }
 }
 

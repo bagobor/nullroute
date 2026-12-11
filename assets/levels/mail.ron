@@ -32,6 +32,7 @@
         (name: "frag", at: (16.5, 16.0), yaw: 180.0, pitch: -10.0),
         (name: "frag_take", at: (16.5, 19.5), yaw: 20.0, pitch: -3.0),
         (name: "ambush", at: (15.5, 18.5), yaw: 0.0, pitch: -3.0),
+        (name: "ambush_back", at: (15.5, 18.5), yaw: 180.0, pitch: -6.0),
         (name: "relay", at: (26.6, 11.5), yaw: -110.0, pitch: -2.0),
     ],
     map: [

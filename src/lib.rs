@@ -4,6 +4,7 @@
 //! `main.rs` only assembles them. Pure game rules live in [`rules`] and have no Bevy types.
 
 pub mod audio;
+pub mod boss;
 pub mod breach;
 pub mod common;
 pub mod config;
@@ -49,6 +50,7 @@ impl PluginGroup for GamePlugins {
     fn build(self) -> PluginGroupBuilder {
         PluginGroupBuilder::start::<Self>()
             .add(config::ConfigPlugin)
+            .add(config::SettingsFilePlugin)
             .add(shaders::ShadersPlugin)
             .add(state::StatePlugin)
             .add(common::CommonPlugin)
@@ -60,6 +62,7 @@ impl PluginGroup for GamePlugins {
             .add(corruption::CorruptionPlugin)
             .add(pickups::PickupsPlugin)
             .add(encounters::EncountersPlugin)
+            .add(boss::BossPlugin)
             .add(hud::HudPlugin)
             .add(menus::MenusPlugin)
             .add(audio::AudioFxPlugin)

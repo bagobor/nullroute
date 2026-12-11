@@ -125,6 +125,7 @@ impl Plugin for HudPlugin {
                     feed::key_slots,
                     feed::hints,
                     feed::log_panel,
+                    feed::boss_bar,
                 )
                     .chain()
                     .run_if(in_state(AppState::Playing)),

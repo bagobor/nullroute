@@ -142,6 +142,10 @@
         charge_speed: 13.0,
         charge_damage: 24.0,
         charge_interval: 4.0,
+        charge_windup: 0.9,
+        floor_warn: 1.1,
+        charge_time: 1.4,
+        radius: 1.6,
     ),
 
     breach: (

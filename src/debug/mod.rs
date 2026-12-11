@@ -15,6 +15,10 @@
 //! --weapon N          equip weapon slot N (1-4)
 //! --bench N           measure N frames of frame time after warm-up, log it, exit
 //! --title             show the title screen even with other flags
+//! --menu SCREEN       open pause, settings, dead or victory once play begins
+//! --boss-hp F         start the zero-day at fraction F of its integrity
+//!
+//! Screenshots render offscreen at 1920x1080, so they work with the screen locked.
 //! ```
 
 pub mod flags;

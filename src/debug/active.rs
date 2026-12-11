@@ -10,14 +10,27 @@ use crate::rules::grid::CELL;
 use crate::state::{AppState, FrameSet};
 use crate::weapons::Arsenal;
 use bevy::app::AppExit;
+use bevy::camera::RenderTarget;
 use bevy::prelude::*;
+use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+use bevy::ui::IsDefaultUiCamera;
+
+/// Offscreen capture size.
+const CAPTURE_SIZE: (u32, u32) = (1920, 1080);
+
+/// The image every camera renders into while capturing.
+#[derive(Resource, Debug, Clone)]
+struct Offscreen(Handle<Image>);
 
 /// Frames counted since play began.
 #[derive(Resource, Debug, Default)]
 struct DebugClock {
     frames: u32,
     shot_requested: bool,
+    /// Frames since launch (menu and title captures count from here).
+    app_frames: u32,
+    menu_step: u32,
     exit_wait: u32,
     bench: Vec<f32>,
     entered: bool,
@@ -27,6 +40,9 @@ struct DebugClock {
 pub fn install(app: &mut App, flags: DebugFlags) {
     if flags != DebugFlags::default() {
         info!("debug flags: {flags:?}");
+    }
+    if flags.screenshot.is_some() {
+        app.add_systems(PreStartup, setup_offscreen);
     }
     app.insert_resource(flags)
         .init_resource::<DebugClock>()
@@ -39,7 +55,138 @@ pub fn install(app: &mut App, flags: DebugFlags) {
                 .after(crate::player::SectorEntrySet)
                 .run_if(in_state(AppState::Playing)),
         )
-        .add_systems(Update, hold_corruption);
+        .add_systems(Update, hold_corruption)
+        .add_systems(
+            Update,
+            (open_menu, take_screenshot, boss_hp).run_if(resource_exists::<Offscreen>),
+        )
+        .add_systems(
+            Update,
+            retarget_cameras.run_if(resource_exists::<Offscreen>),
+        );
+}
+
+fn setup_offscreen(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    let image = Image::new_target_texture(
+        CAPTURE_SIZE.0,
+        CAPTURE_SIZE.1,
+        TextureFormat::Bgra8UnormSrgb,
+        None,
+    );
+    commands.insert_resource(Offscreen(images.add(image)));
+}
+
+/// Points every window camera at the capture image; the top camera draws the UI.
+fn retarget_cameras(
+    mut commands: Commands,
+    target: Res<Offscreen>,
+    mut cams: Query<(Entity, &Camera, &mut RenderTarget, Has<IsDefaultUiCamera>)>,
+) {
+    let top = cams
+        .iter()
+        .filter(|(_, c, _, _)| c.is_active)
+        .max_by_key(|(e, c, _, _)| (c.order, *e))
+        .map(|(e, ..)| e);
+    for (e, _, mut rt, is_ui) in &mut cams {
+        if matches!(*rt, RenderTarget::Window(_)) {
+            *rt = RenderTarget::Image(target.0.clone().into());
+        }
+        match (Some(e) == top, is_ui) {
+            (true, false) => {
+                commands.entity(e).insert(IsDefaultUiCamera);
+            }
+            (false, true) => {
+                commands.entity(e).remove::<IsDefaultUiCamera>();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `--menu`: opens a screen once play has begun.
+fn open_menu(
+    flags: Res<DebugFlags>,
+    mut clock: ResMut<DebugClock>,
+    state: Res<State<AppState>>,
+    menu: Res<crate::menus::Menu>,
+    mut next: ResMut<NextState<AppState>>,
+    mut cmds: MessageWriter<crate::menus::MenuCommand>,
+) {
+    use crate::menus::{MenuCommand, Screen};
+    let Some(m) = flags.menu.as_deref() else {
+        return;
+    };
+    if !clock.entered || clock.menu_step > 3 {
+        return;
+    }
+    match (m, clock.menu_step, state.get()) {
+        (_, 0, AppState::Playing) if clock.frames >= 20 => {
+            next.set(match m {
+                "dead" => AppState::Dead,
+                "victory" => AppState::Victory,
+                _ => AppState::Paused,
+            });
+            clock.menu_step = if m == "settings" { 1 } else { 4 };
+        }
+        ("settings", 1, AppState::Paused) if menu.screen == Some(Screen::Pause) => {
+            cmds.write(MenuCommand::Hover(2));
+            cmds.write(MenuCommand::Confirm);
+            clock.menu_step = 4;
+        }
+        _ => {}
+    }
+}
+
+/// `--boss-hp`: starts the zero-day lower, to reach a later phase.
+fn boss_hp(
+    flags: Res<DebugFlags>,
+    mut q: Query<&mut crate::boss::ZeroDay, Added<crate::boss::ZeroDay>>,
+) {
+    let Some(f) = flags.boss_hp else { return };
+    for mut b in &mut q {
+        b.hp.hp = b.hp.max * f;
+    }
+}
+
+/// Saves the capture image after the requested frame, then exits.
+fn take_screenshot(
+    mut commands: Commands,
+    flags: Res<DebugFlags>,
+    target: Res<Offscreen>,
+    mut clock: ResMut<DebugClock>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(path) = &flags.screenshot else {
+        return;
+    };
+    clock.app_frames += 1;
+    let f = if flags.title || flags.menu.is_some() {
+        clock.app_frames
+    } else {
+        clock.frames
+    };
+    if f >= flags.frames && !clock.shot_requested {
+        clock.shot_requested = true;
+        if let Some(dir) = std::path::Path::new(path).parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::remove_file(path);
+        commands
+            .spawn(Screenshot::image(target.0.clone()))
+            .observe(save_to_disk(path.clone()));
+    }
+    if clock.shot_requested {
+        if std::path::Path::new(path).exists() {
+            clock.exit_wait += 1;
+            if clock.exit_wait > 5 {
+                info!("screenshot saved to {path}");
+                exit.write(AppExit::Success);
+            }
+        } else if f > flags.frames + 600 {
+            error!("screenshot was not written to {path}");
+            exit.write(AppExit::error());
+        }
+    }
 }
 
 fn apply_start_flags(
@@ -56,7 +203,9 @@ fn apply_start_flags(
         run.checkpoint.weapons = [true; 4];
     }
     god.0 = flags.god;
-    if flags.viewpoint.is_some() || flags.screenshot.is_some() {
+    if (flags.viewpoint.is_some() || flags.screenshot.is_some())
+        && flags.menu.as_deref() != Some("settings")
+    {
         // Captures must not drift with stray mouse motion.
         settings.sensitivity = 0.0;
     }
@@ -135,9 +284,7 @@ fn on_enter_sector(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn drive_capture(
-    mut commands: Commands,
     time: Res<Time<Real>>,
     flags: Res<DebugFlags>,
     mut clock: ResMut<DebugClock>,
@@ -185,30 +332,6 @@ fn drive_capture(
                 view.pos
             );
             exit.write(AppExit::Success);
-        }
-    }
-    if let Some(path) = &flags.screenshot {
-        if f == flags.frames && !clock.shot_requested {
-            clock.shot_requested = true;
-            if let Some(dir) = std::path::Path::new(path).parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let _ = std::fs::remove_file(path);
-            commands
-                .spawn(Screenshot::primary_window())
-                .observe(save_to_disk(path.clone()));
-        }
-        if clock.shot_requested {
-            if std::path::Path::new(path).exists() {
-                clock.exit_wait += 1;
-                if clock.exit_wait > 5 {
-                    info!("screenshot saved to {path}");
-                    exit.write(AppExit::Success);
-                }
-            } else if f > flags.frames + 600 {
-                error!("screenshot was not written to {path}");
-                exit.write(AppExit::error());
-            }
         }
     }
 }

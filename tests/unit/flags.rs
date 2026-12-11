@@ -47,3 +47,20 @@ fn title_flag_keeps_the_title_screen() {
     let f = parse(&args("--sector 1 --title")).unwrap();
     assert!(!f.skips_title());
 }
+
+#[test]
+fn menu_and_boss_flags_parse_and_menu_skips_the_title() {
+    let f = parse(&args("--sector 3 --menu victory --boss-hp 0.4")).unwrap();
+    assert_eq!(f.menu.as_deref(), Some("victory"));
+    assert_eq!(f.boss_hp, Some(0.4));
+    assert!(
+        parse(&args("--menu inventory")).is_err(),
+        "unknown screens are refused"
+    );
+    assert_eq!(
+        parse(&args("--boss-hp 7")).unwrap().boss_hp,
+        Some(1.0),
+        "clamped"
+    );
+    assert!(parse(&args("--menu pause")).unwrap().skips_title());
+}

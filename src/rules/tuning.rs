@@ -327,6 +327,14 @@ pub struct BossTuning {
     pub charge_damage: f32,
     /// Phase 3: seconds between charges.
     pub charge_interval: f32,
+    /// Phase 3: wind-up (the tell) before a charge (s).
+    pub charge_windup: f32,
+    /// Phase 2: seconds a newly corrupted quadrant glows before it burns.
+    pub floor_warn: f32,
+    /// Phase 3: a charge ends after this many seconds or at a wall.
+    pub charge_time: f32,
+    /// Boss hit sphere radius (m).
+    pub radius: f32,
 }
 
 /// Breaches and the patch minigame.

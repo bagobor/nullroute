@@ -38,6 +38,10 @@ pub struct DebugFlags {
     pub bench: Option<u32>,
     /// Show the title screen.
     pub title: bool,
+    /// Open a menu screen once play begins: pause, settings, dead or victory.
+    pub menu: Option<String>,
+    /// Start the boss at this fraction of its integrity (0..1).
+    pub boss_hp: Option<f32>,
 }
 
 impl DebugFlags {
@@ -48,6 +52,7 @@ impl DebugFlags {
                 || self.viewpoint.is_some()
                 || self.screenshot.is_some()
                 || self.bench.is_some()
+                || self.menu.is_some()
                 || !self.spawn.is_empty())
     }
 }
@@ -100,6 +105,14 @@ pub fn parse(args: &[String]) -> Result<DebugFlags, String> {
             }
             "--bench" => f.bench = Some(num(a, it.next())?),
             "--title" => f.title = true,
+            "--menu" => {
+                let v = it.next().ok_or("--menu needs a screen")?;
+                if !["pause", "settings", "dead", "victory"].contains(&v.as_str()) {
+                    return Err(format!("unknown menu {v:?}"));
+                }
+                f.menu = Some(v.clone());
+            }
+            "--boss-hp" => f.boss_hp = Some(num::<f32>(a, it.next())?.clamp(0.01, 1.0)),
             other => return Err(format!("unknown flag {other:?}")),
         }
     }

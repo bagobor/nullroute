@@ -126,6 +126,10 @@ pub struct EnterSector {
 #[derive(Message, Debug, Clone, Copy)]
 pub struct RequestSector(pub usize);
 
+/// Rebuild the current sector from its checkpoint (pause menu: restart sector).
+#[derive(Message, Debug, Clone, Copy)]
+pub struct RestartSector;
+
 /// A breach marker for the breach plugin to instantiate.
 #[derive(Message, Debug, Clone)]
 pub struct SpawnBreach {
@@ -155,6 +159,13 @@ pub struct SpawnLog {
     pub pos: Vec3,
 }
 
+/// The zero-day's spawn point, for the boss plugin.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct SpawnBoss {
+    /// Floor position (the arena centre).
+    pub pos: Vec3,
+}
+
 /// Everything a sector build announces to other plugins.
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct SectorOut<'w> {
@@ -162,6 +173,7 @@ pub struct SectorOut<'w> {
     breaches: MessageWriter<'w, SpawnBreach>,
     pickups: MessageWriter<'w, SpawnPickup>,
     logs: MessageWriter<'w, SpawnLog>,
+    boss: MessageWriter<'w, SpawnBoss>,
     enter: MessageWriter<'w, EnterSector>,
 }
 
@@ -360,6 +372,9 @@ fn build_sector(
             MarkerKind::Log(index) => {
                 out.logs.write(SpawnLog { index, pos });
             }
+            MarkerKind::BossSpawn => {
+                out.boss.write(SpawnBoss { pos });
+            }
             _ => {}
         }
     }
@@ -438,6 +453,7 @@ fn start_run_sector(
 fn change_sector(
     mut commands: Commands,
     mut requests: MessageReader<RequestSector>,
+    mut restarts: MessageReader<RestartSector>,
     scoped: Query<Entity, With<SectorScoped>>,
     sectors: Res<Sectors>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -449,18 +465,25 @@ fn change_sector(
     tune: Res<Tune>,
     mut out: SectorOut,
 ) {
-    let Some(&RequestSector(next)) = requests.read().last() else {
-        return;
+    let restart = restarts.read().last().is_some();
+    let request = requests.read().last().map(|r| r.0);
+    let next = match (restart, request) {
+        (_, Some(next)) => {
+            run.checkpoint = run.checkpoint.advance(
+                next,
+                vitals.integrity.hp,
+                vitals.cycles.cycles,
+                vitals.owned,
+            );
+            next
+        }
+        // The checkpoint already holds the state on entry.
+        (true, None) => run.checkpoint.sector,
+        (false, None) => return,
     };
     for e in &scoped {
         commands.entity(e).despawn();
     }
-    run.checkpoint = run.checkpoint.advance(
-        next,
-        vitals.integrity.hp,
-        vitals.cycles.cycles,
-        vitals.owned,
-    );
     build_sector(
         next,
         &mut commands,
@@ -572,9 +595,11 @@ impl Plugin for LevelPlugin {
             .insert_resource(Run::fresh(&tune, 0))
             .add_message::<EnterSector>()
             .add_message::<RequestSector>()
+            .add_message::<RestartSector>()
             .add_message::<SpawnBreach>()
             .add_message::<SpawnPickup>()
             .add_message::<SpawnLog>()
+            .add_message::<SpawnBoss>()
             .add_plugins(surface::SurfacePlugin)
             .add_systems(OnEnter(InRun), start_run_sector)
             .add_systems(

@@ -27,6 +27,9 @@ const DOOR_HINT_RANGE: f32 = 3.0;
 /// Facing needed for the "read log" hint (matches the pickups plugin).
 const LOG_FACING: f32 = 0.5;
 
+/// Width of the boss integrity bar (px).
+const BOSS_BAR_W: f32 = 520.0;
+
 /// Names of the auth token colours, by index.
 pub const KEY_NAMES: [&str; 3] = ["BLUE", "AMBER", "WHITE"];
 
@@ -46,6 +49,12 @@ pub(super) struct Toast {
 pub(super) struct KeySlot(usize);
 #[derive(Component)]
 pub(super) struct HintText;
+#[derive(Component)]
+pub(super) struct BossRoot;
+#[derive(Component)]
+pub(super) struct BossName;
+#[derive(Component)]
+pub(super) struct BossFill;
 #[derive(Component)]
 pub(super) struct LogPanel;
 #[derive(Component)]
@@ -141,6 +150,46 @@ pub(super) fn spawn_feed(mut commands: Commands) {
         ))
         .with_children(|c| {
             c.spawn((HintText, hud_text("", 15.0, HUD_COLOR)));
+        });
+    // Boss bar, under the status strip.
+    commands
+        .spawn((
+            BossRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(64.0),
+                width: percent(100.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: px(5.0),
+                ..default()
+            },
+            Visibility::Hidden,
+            DespawnOnExit(InRun),
+        ))
+        .with_children(|c| {
+            c.spawn((BossName, hud_text("", 15.0, HUD_CORRUPT)));
+            c.spawn((
+                Node {
+                    width: px(BOSS_BAR_W),
+                    height: px(8.0),
+                    border: UiRect::all(px(1.0)),
+                    padding: UiRect::all(px(1.0)),
+                    ..default()
+                },
+                BorderColor::from(HUD_DIM),
+            ))
+            .with_children(|b| {
+                b.spawn((
+                    BossFill,
+                    Node {
+                        width: percent(100.0),
+                        height: percent(100.0),
+                        ..default()
+                    },
+                    BackgroundColor(HUD_CORRUPT),
+                ));
+            });
         });
     // Log reader, left of centre so the crosshair stays clear.
     commands
@@ -378,5 +427,41 @@ pub(super) fn log_panel(
         if b.0 != s {
             b.0 = s;
         }
+    }
+}
+
+/// The zero-day's name, phase and integrity.
+#[allow(clippy::type_complexity)]
+pub(super) fn boss_bar(
+    boss: Res<crate::boss::BossView>,
+    mut root: Query<&mut Visibility, With<BossRoot>>,
+    mut name: Query<&mut Text, With<BossName>>,
+    mut fill: Query<(&mut Node, &mut BackgroundColor), With<BossFill>>,
+) {
+    let Ok(mut vis) = root.single_mut() else {
+        return;
+    };
+    if !boss.active {
+        *vis = Visibility::Hidden;
+        return;
+    }
+    *vis = Visibility::Inherited;
+    if let Ok(mut t) = name.single_mut() {
+        let line = if boss.shielded {
+            format!("ZERO-DAY // {} // SHIELDED", boss.phase)
+        } else {
+            format!("ZERO-DAY // {}", boss.phase)
+        };
+        if t.0 != line {
+            t.0 = line;
+        }
+    }
+    if let Ok((mut n, mut bg)) = fill.single_mut() {
+        n.width = percent(boss.hp.clamp(0.0, 1.0) * 100.0);
+        bg.0 = if boss.shielded {
+            HUD_COLOR
+        } else {
+            HUD_CORRUPT
+        };
     }
 }
