@@ -1,4 +1,4 @@
-100% VIBECODE, a winner of my local machine AI competition:
+# 100% VIBECODE, a winner of my local machine AI competition:
 local models vs claude opus 5.5 high.
 :)
 Just for fun
