@@ -111,11 +111,14 @@ pub enum SoundId {
     Teleport,
     /// Sector gate opening: deep clunks and rising mechanism tone.
     GateOpen,
+    /// Ambush flank: a scrabbling burst of digital clicks over a short hiss, played
+    /// where enemies arrive behind the player so the ear can place them.
+    Flank,
 }
 
 impl SoundId {
     /// Every variant, in declaration order.
-    pub const ALL: [SoundId; 42] = [
+    pub const ALL: [SoundId; 43] = [
         SoundId::Ping,
         SoundId::DryFire,
         SoundId::Frag,
@@ -158,6 +161,7 @@ impl SoundId {
         SoundId::BossPhase,
         SoundId::Teleport,
         SoundId::GateOpen,
+        SoundId::Flank,
     ];
 }
 
@@ -209,6 +213,7 @@ pub fn render(id: SoundId) -> Vec<f32> {
         SoundId::BossPhase => boss_phase(),
         SoundId::Teleport => teleport(),
         SoundId::GateOpen => gate_open(),
+        SoundId::Flank => flank(),
     };
     finish(raw)
 }
@@ -1477,6 +1482,25 @@ fn teleport() -> Vec<f32> {
         let swell = (n * 1.5 + z) * (1.0 - smoothstep(cut - 0.003, cut, t));
         let pop = sin_t(1800.0, t - cut) * ad(t - cut, 0.001, 0.008) * 0.3;
         swell + pop
+    })
+}
+
+fn flank() -> Vec<f32> {
+    // Clicks come faster as the burst goes on (a scrabble closing in); a bright band keeps
+    // them easy to locate, the hiss underneath swells and dies with them.
+    const DUR: f32 = 0.7;
+    let mut rng = Rng::new(0x2B);
+    let (mut bp, mut hp) = (Svf::default(), OnePole::default());
+    let (mut next, mut last) = (0.0f32, -1.0f32);
+    synth(DUR, |t| {
+        if t >= next {
+            last = t;
+            next = t + 0.05 - 0.035 * (t / DUR) + rng.range(0.0, 0.012);
+        }
+        let n = rng.bi();
+        let click = bp.bp(n, 3200.0, 4.0) * ad(t - last, 0.0005, 0.012);
+        let hiss = hp.hp(n, 2500.0) * ad(t, 0.25, 0.25) * 0.35;
+        (click * 1.4 + hiss) * (1.0 - smoothstep(DUR - 0.08, DUR, t))
     })
 }
 

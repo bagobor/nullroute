@@ -199,6 +199,8 @@
         ambush_max_dist: 14.0,
         safe_regen_rate: 4.0,
         safe_regen_cap: 0.6,
+        ambush_vent_reach: 22.0,
+        flank_delay: 0.8,
     ),
 
     feel: (

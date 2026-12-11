@@ -1,7 +1,7 @@
 //! Ambush triggers, where ambushers appear, and safe-room repair.
 
 use glam::{IVec2, Vec2, Vec3};
-use nullroute::rules::encounters::{Ambush, nearest_vents, safe_regen, spots_behind};
+use nullroute::rules::encounters::{Ambush, ambush_vents, nearest_vents, safe_regen, spots_behind};
 use nullroute::rules::grid::{FULL, Grid};
 use nullroute::rules::rng::Rng;
 
@@ -122,4 +122,50 @@ fn ambushers_still_come_when_nothing_is_behind_the_player() {
             "spot {p:?} at {d} m is out of range"
         );
     }
+}
+
+/// Reach used by the vent tests (m).
+const REACH: f32 = 20.0;
+
+#[test]
+fn ambush_worms_come_from_a_vent_in_view_before_a_closer_one_behind() {
+    let ahead = Vec2::new(12.0, 0.0);
+    let behind = Vec2::new(-3.0, 0.0);
+    let got = ambush_vents(&[behind, ahead], Vec2::ZERO, Vec2::X, 1, REACH);
+    assert_eq!(got, vec![ahead]);
+}
+
+#[test]
+fn a_vent_in_view_but_out_of_reach_loses_to_the_nearest() {
+    let far_ahead = Vec2::new(REACH + 5.0, 0.0);
+    let side = Vec2::new(0.0, 4.0);
+    let got = ambush_vents(&[far_ahead, side], Vec2::ZERO, Vec2::X, 1, REACH);
+    assert_eq!(got, vec![side]);
+}
+
+#[test]
+fn only_vents_in_view_are_used_when_there_are_any() {
+    let ahead = Vec2::new(10.0, 1.0);
+    let near_behind = Vec2::new(-2.0, 0.0);
+    let got = ambush_vents(&[near_behind, ahead], Vec2::ZERO, Vec2::X, 2, REACH);
+    assert_eq!(
+        got,
+        vec![ahead],
+        "a vent behind would spring the trap unseen"
+    );
+}
+
+#[test]
+fn with_no_vent_in_view_the_nearest_are_used() {
+    let near_behind = Vec2::new(-2.0, 0.0);
+    let far_behind = Vec2::new(-9.0, 0.0);
+    let side = Vec2::new(0.0, -5.0);
+    let got = ambush_vents(
+        &[far_behind, side, near_behind],
+        Vec2::ZERO,
+        Vec2::X,
+        2,
+        REACH,
+    );
+    assert_eq!(got, vec![near_behind, side]);
 }

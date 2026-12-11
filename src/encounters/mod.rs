@@ -1,8 +1,9 @@
 //! Ambushes and safe rooms (rules in `rules::encounters`).
 //!
 //! An ambush is announced by silence: the drone cuts out when the player steps on its
-//! trigger, and only then do worms pour from the nearest vents while the extras arrive
-//! behind the player. Safe rooms are isolated segments: the enemies plugin keeps out of
+//! trigger, and only then do worms pour from the vents in view (so the trap is seen
+//! springing). A beat later the extras arrive behind the player, each announced by a
+//! flank cue played where it stands. Safe rooms are isolated segments: the enemies plugin keeps out of
 //! them, bolts die at their edge, corruption cannot drain there, and integrity repairs
 //! slowly up to a cap.
 
@@ -24,6 +25,10 @@ const SILENCE_TAIL: f32 = 0.6;
 const VENT_SCATTER: f32 = 0.6;
 /// Camera shake when an ambush arrives.
 const AMBUSH_TRAUMA: f32 = 0.35;
+
+/// Flankers waiting to arrive: seconds left and what comes.
+#[derive(Resource, Debug, Default)]
+pub struct Flanks(pub Vec<(f32, Vec<EnemyKind>)>);
 
 /// The sector's ambush triggers, in the order of `ambushes` in its file.
 #[derive(Resource, Debug, Default)]
@@ -48,6 +53,7 @@ fn arm(
     mut msgs: MessageReader<EnterSector>,
     sectors: Option<Res<Sectors>>,
     mut ambushes: ResMut<Ambushes>,
+    mut flanks: ResMut<Flanks>,
 ) {
     let Some(enter) = msgs.read().last() else {
         return;
@@ -56,6 +62,7 @@ fn arm(
         .and_then(|s| s.0.get(enter.index).map(|d| d.meta.ambushes.len()))
         .unwrap_or(0);
     ambushes.0 = vec![Ambush::Armed; n];
+    flanks.0.clear();
 }
 
 /// Runs the triggers: silence first, then the enemies.
@@ -65,8 +72,8 @@ fn ambush(
     tune: Res<Tune>,
     view: Res<PlayerView>,
     current: Option<Res<CurrentSector>>,
-    grid: Res<LevelGrid>,
     mut ambushes: ResMut<Ambushes>,
+    mut flanks: ResMut<Flanks>,
     mut rng: ResMut<EncounterRng>,
     mut out: (
         MessageWriter<SpawnEnemy>,
@@ -101,41 +108,85 @@ fn ambush(
             .into_iter()
             .map(Grid::center)
             .collect();
-        let mouths = encounters::nearest_vents(&vents, me, tune.world.ambush_vents);
-        let spawn = |w: &mut MessageWriter<SpawnEnemy>, kind, p: Vec2| {
-            w.write(SpawnEnemy {
-                kind,
-                pos: Vec3::new(p.x, 0.0, p.y),
-                as_terminal: false,
-                origin: SpawnOrigin::Ambush,
-            });
-        };
+        let fwd = Vec2::new(view.forward.x, view.forward.z);
+        let mouths = encounters::ambush_vents(
+            &vents,
+            me,
+            fwd,
+            tune.world.ambush_vents,
+            tune.world.ambush_vent_reach,
+        );
         if !mouths.is_empty() {
             for n in 0..meta.worms as usize {
                 let p = mouths[n % mouths.len()] + rng.0.in_disc() * VENT_SCATTER;
-                spawn(&mut out.0, EnemyKind::Worm, p);
+                spawn_enemy(&mut out.0, EnemyKind::Worm, p);
+            }
+            for m in &mouths {
+                out.2
+                    .write(PlaySfx::at(Sfx::WormChitter, Vec3::new(m.x, 0.3, m.y)));
             }
         }
-        let fwd = Vec2::new(view.forward.x, view.forward.z);
-        let spots = encounters::spots_behind(
-            &grid.0,
-            view.eye,
-            fwd,
-            meta.extra.len(),
-            (tune.world.ambush_min_dist, tune.world.ambush_max_dist),
-            &mut rng.0,
-        );
-        for (kind, p) in meta.extra.iter().zip(spots) {
-            spawn(&mut out.0, *kind, p);
+        if !meta.extra.is_empty() {
+            flanks.0.push((tune.world.flank_delay, meta.extra.clone()));
         }
         out.2.write(PlaySfx::ui(Sfx::Stinger));
         out.3.write(Trauma(AMBUSH_TRAUMA));
         info!(
-            "ambush {i}: {} worms from {} vents, {} behind",
+            "ambush {i}: {} worms from {} vents, {} to flank",
             if mouths.is_empty() { 0 } else { meta.worms },
             mouths.len(),
             meta.extra.len()
         );
+    }
+}
+
+fn spawn_enemy(w: &mut MessageWriter<SpawnEnemy>, kind: EnemyKind, p: Vec2) {
+    w.write(SpawnEnemy {
+        kind,
+        pos: Vec3::new(p.x, 0.0, p.y),
+        as_terminal: false,
+        origin: SpawnOrigin::Ambush,
+    });
+}
+
+/// Brings in waiting flankers behind wherever the player now faces, each with a cue.
+#[allow(clippy::too_many_arguments)]
+fn flank(
+    time: Res<Time>,
+    tune: Res<Tune>,
+    view: Res<PlayerView>,
+    grid: Res<LevelGrid>,
+    mut flanks: ResMut<Flanks>,
+    mut rng: ResMut<EncounterRng>,
+    mut spawns: MessageWriter<SpawnEnemy>,
+    mut sfx: MessageWriter<PlaySfx>,
+) {
+    let dt = time.delta_secs();
+    let mut due = Vec::new();
+    flanks.0.retain_mut(|(t, kinds)| {
+        *t -= dt;
+        if *t <= 0.0 {
+            due.append(kinds);
+            false
+        } else {
+            true
+        }
+    });
+    if due.is_empty() || !view.alive {
+        return;
+    }
+    let fwd = Vec2::new(view.forward.x, view.forward.z);
+    let spots = encounters::spots_behind(
+        &grid.0,
+        view.eye,
+        fwd,
+        due.len(),
+        (tune.world.ambush_min_dist, tune.world.ambush_max_dist),
+        &mut rng.0,
+    );
+    for (kind, p) in due.into_iter().zip(spots) {
+        spawn_enemy(&mut spawns, kind, p);
+        sfx.write(PlaySfx::at(Sfx::Flank, Vec3::new(p.x, 1.0, p.y)));
     }
 }
 
@@ -165,8 +216,13 @@ fn safe_rooms(
     }
 }
 
-fn reset(mut ambushes: ResMut<Ambushes>, mut inside: ResMut<InSafeRoom>) {
+fn reset(
+    mut ambushes: ResMut<Ambushes>,
+    mut flanks: ResMut<Flanks>,
+    mut inside: ResMut<InSafeRoom>,
+) {
     ambushes.0.clear();
+    flanks.0.clear();
     inside.0 = false;
 }
 
@@ -178,11 +234,12 @@ impl Plugin for EncountersPlugin {
         app.add_message::<AmbienceCue>()
             .init_resource::<Ambushes>()
             .init_resource::<InSafeRoom>()
+            .init_resource::<Flanks>()
             .init_resource::<EncounterRng>()
             .add_systems(Update, arm.run_if(in_state(AppState::Playing)))
             .add_systems(
                 FixedUpdate,
-                (ambush, safe_rooms)
+                (ambush, flank, safe_rooms)
                     .chain()
                     .in_set(SimSet::World)
                     .run_if(resource_exists::<LevelGrid>),

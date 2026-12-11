@@ -437,6 +437,10 @@ pub struct WorldTuning {
     pub safe_regen_rate: f32,
     /// Safe rooms repair up to this fraction of max integrity.
     pub safe_regen_cap: f32,
+    /// Ambush worms prefer vents in view and within this distance (m).
+    pub ambush_vent_reach: f32,
+    /// Seconds between an ambush springing and its flankers arriving behind.
+    pub flank_delay: f32,
 }
 
 /// Feel parameters.

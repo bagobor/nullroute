@@ -191,8 +191,8 @@ fn category(s: Sfx, a: &crate::rules::tuning::AudioTuning) -> f32 {
             a.weapons
         }
         WormChitter | WormBite | TrojanReveal | EnemyShot | Lock | RootkitWindup
-        | RootkitWhisper | Tick | TickFast | BossRoar | BossPhase | Teleport | EnemyDeath
-        | ImpactFlesh => a.enemies,
+        | RootkitWhisper | Tick | TickFast | BossRoar | BossPhase | Teleport | Flank
+        | EnemyDeath | ImpactFlesh => a.enemies,
         UiMove | UiConfirm | ErrorBeep | Denied | LogOpen => a.ui,
         _ => a.world,
     }
@@ -242,6 +242,7 @@ fn base_gain(s: Sfx) -> f32 {
         BossPhase => 0.95,
         Teleport => 0.6,
         GateOpen => 0.8,
+        Flank => 0.8,
     }
 }
 

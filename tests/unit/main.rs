@@ -10,6 +10,7 @@ mod grid;
 mod level;
 mod pickups;
 mod settings;
+mod synth;
 mod systems;
 
 use nullroute::rules::tuning::Tuning;

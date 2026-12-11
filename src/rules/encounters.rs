@@ -114,6 +114,27 @@ pub fn nearest_vents(vents: &[Vec2], to: Vec2, n: usize) -> Vec<Vec2> {
     v
 }
 
+/// A vent counts as "ahead" when it lies within this cosine of the view direction
+/// (about 53° either side: inside a 90° field of view with a little margin).
+pub const AHEAD_COS: f32 = 0.6;
+
+/// The vents (at most `n`) an ambush's worms pour from. If any vent lies in view and
+/// within `reach`, only those are used, nearest first, so the trap is seen springing;
+/// otherwise the `n` nearest.
+pub fn ambush_vents(vents: &[Vec2], eye: Vec2, forward: Vec2, n: usize, reach: f32) -> Vec<Vec2> {
+    let fwd = forward.normalize_or_zero();
+    let in_view = |v: &Vec2| {
+        let to = *v - eye;
+        to.length() <= reach && to.normalize_or_zero().dot(fwd) >= AHEAD_COS
+    };
+    let (ahead, rest): (Vec<Vec2>, Vec<Vec2>) = vents.iter().copied().partition(in_view);
+    if ahead.is_empty() {
+        nearest_vents(&rest, eye, n)
+    } else {
+        nearest_vents(&ahead, eye, n)
+    }
+}
+
 /// Integrity after `dt` seconds in a safe room: repairs at `rate` per second up to
 /// `cap` (a fraction of `max`), never lowering integrity already above the cap.
 pub fn safe_regen(hp: f32, max: f32, dt: f32, rate: f32, cap: f32) -> f32 {

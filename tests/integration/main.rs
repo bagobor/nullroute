@@ -524,17 +524,20 @@ fn enemies(app: &mut App) -> Vec<(EnemyKind, Vec3)> {
 }
 
 #[test]
-fn an_ambush_goes_silent_first_then_sends_worms_from_the_vent_and_extras_behind() {
+fn an_ambush_goes_silent_then_springs_in_view_and_flanks_with_a_cue() {
     use nullroute::audio::AmbienceCue;
+    use nullroute::common::{PlaySfx, Sfx};
     use nullroute::encounters::{Ambushes, EncountersPlugin};
     use nullroute::rules::encounters::Ambush;
 
+    // The player walks east onto the trigger. One vent is ahead (east), one is closer
+    // but behind (west): the worms must come from the one in view.
     const ROWS: &[&str] = &[
-        "##############",
-        "#v...........#",
-        "#P....!......#",
-        "#............#",
-        "##############",
+        "################",
+        "#..v.........v.#",
+        "#P....!........#",
+        "#..............#",
+        "################",
     ];
     let def = parse_sector(ROWS, "[]", "[(worms: 3, extra: [Rootkit])]");
     let mut app = app_with(|app| {
@@ -546,35 +549,83 @@ fn an_ambush_goes_silent_first_then_sends_worms_from_the_vent_and_extras_behind(
     step(&mut app, 10);
     assert!(enemies(&mut app).is_empty(), "nothing before the trigger");
 
-    // Step onto the trigger.
+    // Step onto the trigger, facing east (+x).
     enter_level(&mut app, &def, IVec2::new(6, 2));
+    {
+        let mut q = app.world_mut().query_filtered::<&mut Look, With<Player>>();
+        q.single_mut(app.world_mut()).unwrap().yaw = -std::f32::consts::FRAC_PI_2;
+    }
+    step(&mut app, 2);
     let state = app.world().resource::<Ambushes>().0[0];
     assert!(
         matches!(state, Ambush::Silence { .. }),
         "stepping on it starts the silence: {state:?}"
     );
+    let view = *app.world().resource::<nullroute::common::PlayerView>();
+    assert!(view.forward.x > 0.9, "facing east: {:?}", view.forward);
     assert!(
         enemies(&mut app).is_empty(),
         "the silence comes before the enemies"
     );
-    step(&mut app, (tune.audio.ambush_silence * 60.0) as usize + 10);
+
+    // Collect every sound from here on, one frame at a time.
+    let mut cursor = app.world().resource::<Messages<PlaySfx>>().get_cursor();
+    let mut flank_cues: Vec<Vec3> = Vec::new();
+    let mut run = |app: &mut App, frames: usize, cues: &mut Vec<Vec3>| {
+        for _ in 0..frames {
+            app.update();
+            let msgs = app.world().resource::<Messages<PlaySfx>>();
+            cues.extend(
+                cursor
+                    .read(msgs)
+                    .filter(|m| m.sfx == Sfx::Flank)
+                    .filter_map(|m| m.at),
+            );
+        }
+    };
+    run(
+        &mut app,
+        (tune.audio.ambush_silence * 60.0) as usize + 10,
+        &mut flank_cues,
+    );
     let all = enemies(&mut app);
     let worms: Vec<_> = all.iter().filter(|(k, _)| *k == EnemyKind::Worm).collect();
+    assert_eq!(worms.len(), 3, "{all:?}");
+    let ahead = Grid::center(IVec2::new(13, 1));
+    for (_, p) in &worms {
+        assert!(
+            Vec2::new(p.x, p.z).distance(ahead) < 3.0,
+            "worm {p:?} came out of the vent in view at {ahead:?}"
+        );
+    }
+    assert!(
+        !all.iter().any(|(k, _)| *k == EnemyKind::Rootkit),
+        "the flank waits a beat after the worms: {all:?}"
+    );
+    assert!(flank_cues.is_empty(), "no flank cue before the flank");
+
+    // A beat later the extra arrives behind, announced where it stands.
+    run(
+        &mut app,
+        (tune.world.flank_delay * 60.0) as usize + 5,
+        &mut flank_cues,
+    );
+    let all = enemies(&mut app);
     let extras: Vec<_> = all
         .iter()
         .filter(|(k, _)| *k == EnemyKind::Rootkit)
         .collect();
-    assert_eq!(worms.len(), 3, "{all:?}");
     assert_eq!(extras.len(), 1, "{all:?}");
-    let vent = Grid::center(IVec2::new(1, 1));
-    for (_, p) in &worms {
-        assert!(
-            Vec2::new(p.x, p.z).distance(vent) < 3.0,
-            "worm {p:?} came out of the vent at {vent:?}"
-        );
-    }
     let me = player_pos(&mut app);
     assert!(extras[0].1.x < me.x, "the extra arrived behind the player");
+    assert_eq!(flank_cues.len(), 1, "one cue per flanker: {flank_cues:?}");
+    // Compared on the floor; the flanker has moved a few frames since it arrived.
+    assert!(
+        flank_cues[0].xz().distance(extras[0].1.xz()) < 1.5,
+        "the cue plays where the flanker is: {:?} vs {:?}",
+        flank_cues[0],
+        extras[0].1
+    );
 
     // Standing on a spent trigger sends nothing more.
     step(&mut app, (tune.audio.ambush_silence * 60.0) as usize + 10);
