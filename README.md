@@ -1,3 +1,9 @@
+100% VIBECODE, a winner of my local machine AI competition:
+local models vs claude opus 5.5 high.
+:)
+Just for fun
+Saving it there for future reference agains new upcoming models.
+
 # NULL ROUTE
 
 A first-person horror shooter set inside a compromised computer network. You are a
